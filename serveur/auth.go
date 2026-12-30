@@ -107,6 +107,10 @@ func (s *Serveur) ipClient(r *http.Request) string {
 	if err != nil || !s.deConfiance(ip) {
 		return hote
 	}
+	// derrière Cloudflare : l'adresse du visiteur telle que Cloudflare l'a vue
+	if a, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); err == nil {
+		return a.String()
+	}
 	chaine := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
 	for i := len(chaine) - 1; i >= 0; i-- {
 		a, err := netip.ParseAddr(strings.TrimSpace(chaine[i]))
