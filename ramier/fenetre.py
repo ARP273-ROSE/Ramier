@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -23,6 +24,20 @@ from .reception import R_TERMINE, Recepteur
 NOM = "Ramier"
 FINIS = (*ARRIVES, "recupere", R_TERMINE)
 PLEIN = 10_000
+
+
+def montrer_fichier(chemin: Path) -> None:
+    """Ouvre le dossier du fichier, le fichier étant sélectionné (jamais ouvert)."""
+    chemin = Path(chemin)
+    if sys.platform == "win32" and chemin.exists() and '"' not in str(chemin):
+        explorateur = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"
+        try:
+            # une seule chaîne : l'Explorateur ne comprend pas les guillemets que poserait une liste
+            subprocess.Popen(f'"{explorateur}" /select,"{chemin}"')
+            return
+        except OSError:
+            pass
+    QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(chemin.parent)))
 
 
 class BarreDelegue(QtWidgets.QStyledItemDelegate):
@@ -483,11 +498,11 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(d)))
 
     def _montrer_recu(self, ligne: int, _colonne: int):
-        """Double-clic : ouvre le DOSSIER du fichier reçu, jamais le fichier."""
+        """Double-clic : montre le fichier reçu dans son dossier, sans l'ouvrir."""
         ident = self.table_recus.item(ligne, 0).data(Qt.ItemDataRole.UserRole)
         r = self.recepteur.receptions.get(ident) if self.recepteur else None
         if r and r.chemin_final:
-            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(Path(r.chemin_final).parent)))
+            montrer_fichier(Path(r.chemin_final))
 
     def _annoncer_recus(self):
         recus, self._recus_a_annoncer = self._recus_a_annoncer, []
@@ -830,8 +845,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             menu.addAction(tr("menu.relancer"), lambda: self.moteur.relancer(ident))
         if etat not in (TERMINE, "annule"):
             menu.addAction(tr("menu.annuler"), lambda: self.moteur.annuler(ident))
-        menu.addAction(tr("menu.montrer"), lambda: QtGui.QDesktopServices.openUrl(
-            QtCore.QUrl.fromLocalFile(str(Path(source).parent))))
+        menu.addAction(tr("menu.montrer"), lambda: montrer_fichier(Path(source)))
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def _basculer_pause(self):

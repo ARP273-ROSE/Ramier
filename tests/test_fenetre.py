@@ -187,3 +187,17 @@ def test_choix_du_destinataire(app, tmp_path, monkeypatch):
     assert not boutons
     _attendre(app, lambda: not w.en_cours)
     w.close()
+
+
+def test_montrer_fichier_selectionne(app, tmp_path, monkeypatch):
+    from ramier import fenetre
+    lances, ouverts = [], []
+    f = tmp_path / "été, photo (2).jpg"
+    f.write_bytes(b"x")
+    monkeypatch.setattr(fenetre.subprocess, "Popen", lambda c: lances.append(c))
+    monkeypatch.setattr(fenetre.QtGui.QDesktopServices, "openUrl", lambda u: ouverts.append(Path(u.toLocalFile())))
+    monkeypatch.setattr(fenetre.sys, "platform", "win32")
+    fenetre.montrer_fichier(f)
+    assert len(lances) == 1 and lances[0].endswith(f'explorer.exe" /select,"{f}"') and not ouverts
+    fenetre.montrer_fichier(tmp_path / "disparu.jpg")       # à défaut, son dossier
+    assert len(lances) == 1 and ouverts == [tmp_path]

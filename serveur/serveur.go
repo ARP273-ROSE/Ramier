@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	version         = "1.3.0"
+	version         = "1.3.1"
 	morceauMin      = 1 << 20 // 1 Mio
 	surcoutColis    = 28      // par morceau chiffré de bout en bout : nonce + sceau
 	maxEnveloppe    = 8 << 10

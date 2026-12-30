@@ -1,5 +1,12 @@
 # Journal des versions — Ramier
 
+### 1.3.1
+
+- Double-clic sur un fichier reçu : son dossier s'ouvre avec le fichier sélectionné. Pareil pour
+  « Afficher » au clic droit sur un envoi.
+- Double-click on a received file: its folder opens with the file selected. Same for a sent file,
+  from the right-click menu.
+
 ### 1.3.0
 
 - Chiffrement de bout en bout : les intermédiaires sur Internet ne voient ni les noms ni le contenu.
