@@ -51,13 +51,17 @@ type accuse struct {
 	Quand  time.Time `json:"quand"`
 }
 
+// communs à la boîte et aux colis
+var (
+	placesBoite  = make(chan struct{}, lecturesBoite)
+	tamponsBoite = sync.Pool{New: func() any { t := make([]byte, morceauBoite); return &t }}
+)
+
 type Boite struct {
 	chemin  string
 	racine  *os.Root
 	journal *log.Logger
 	repos   time.Duration
-	places  chan struct{}
-	tampons sync.Pool
 
 	mu       sync.Mutex
 	liste    []fichierBoite
@@ -75,8 +79,7 @@ func ouvrirBoite(chemin string, journal *log.Logger) (*Boite, error) {
 		return nil, err
 	}
 	b := &Boite{chemin: chemin, racine: racine, journal: journal, repos: reposBoite, aRelire: true,
-		places: make(chan struct{}, lecturesBoite), parID: map[string]fichierBoite{}, refuses: map[string]bool{}}
-	b.tampons.New = func() any { t := make([]byte, morceauBoite); return &t }
+		parID: map[string]fichierBoite{}, refuses: map[string]bool{}}
 	b.inotify, err = syscall.InotifyInit1(syscall.IN_CLOEXEC)
 	if err != nil {
 		journal.Printf("boîte d'envoi : inotify indisponible (%v), relecture toutes les %s", err, relectureBoite)
@@ -196,6 +199,9 @@ func (b *Boite) Lister() []fichierBoite {
 }
 
 func (b *Boite) trouver(id string) (fichierBoite, bool) {
+	if b == nil {
+		return fichierBoite{}, false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f, ok := b.parID[id]
@@ -220,7 +226,7 @@ func (s *Serveur) receveur(w http.ResponseWriter, r *http.Request, contenu strin
 	if !ok {
 		return nil, false
 	}
-	if s.boite == nil || !app.Reception {
+	if !app.Reception {
 		erreur(w, 404, "reception_non_autorisee")
 		return nil, false
 	}
@@ -233,10 +239,18 @@ func (s *Serveur) listerBoite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reste := []fichierBoite{}
-	recoit := s.boite != nil && app.Reception
+	recoit := app.Reception
 	if recoit {
-		tous := s.boite.Lister()
+		var tous []fichierBoite
+		if s.boite != nil {
+			tous = s.boite.Lister()
+		}
 		s.etat.mu.Lock()
+		for id, c := range s.etat.colis {
+			if s.etat.colisPret(app, id) != nil {
+				reste = append(reste, fichierBoite{ID: id, Chemin: c.Chemin, Taille: c.Taille, Modifie: c.Modifie})
+			}
+		}
 		for _, f := range tous {
 			if _, deja := s.etat.accuses[app.ID][f.ID]; !deja {
 				reste = append(reste, f)
@@ -248,10 +262,24 @@ func (s *Serveur) listerBoite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Serveur) envoyerMorceau(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.receveur(w, r, empreinteVide); !ok {
+	app, ok := s.receveur(w, r, empreinteVide)
+	if !ok {
 		return
 	}
-	f, ok := s.boite.trouver(r.PathValue("id"))
+	id := r.PathValue("id")
+	var racine *os.Root
+	var fichier string
+	f, ok := s.boite.trouver(id)
+	if ok {
+		racine, fichier = s.boite.racine, f.Chemin
+	} else {
+		s.etat.mu.Lock()
+		if c := s.etat.colisPret(app, id); c != nil {
+			racine, fichier, ok = s.depot, c.fichier(), true
+			f = fichierBoite{ID: id, Chemin: c.Chemin, Taille: c.Taille}
+		}
+		s.etat.mu.Unlock()
+	}
 	if !ok {
 		erreur(w, 404, "fichier_inconnu")
 		return
@@ -262,16 +290,16 @@ func (s *Serveur) envoyerMorceau(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	select {
-	case s.boite.places <- struct{}{}:
-		defer func() { <-s.boite.places }()
+	case placesBoite <- struct{}{}:
+		defer func() { <-placesBoite }()
 	case <-r.Context().Done():
 		return
 	}
 	debut := n * morceauBoite
-	tampon := s.boite.tampons.Get().(*[]byte)
-	defer s.boite.tampons.Put(tampon)
+	tampon := tamponsBoite.Get().(*[]byte)
+	defer tamponsBoite.Put(tampon)
 	data := (*tampon)[:min(morceauBoite, f.Taille-debut)]
-	fic, err := s.boite.racine.Open(f.Chemin)
+	fic, err := racine.Open(fichier)
 	if err != nil {
 		erreur(w, 410, "fichier_change")
 		return
@@ -280,7 +308,7 @@ func (s *Serveur) envoyerMorceau(w http.ResponseWriter, r *http.Request) {
 	_, err = io.ReadFull(io.NewSectionReader(fic, debut, int64(len(data))), data)
 	// contrôlé APRÈS la lecture : les octets lus sont bien ceux de la version annoncée
 	st, err2 := fic.Stat()
-	if err2 != nil || !st.Mode().IsRegular() || st.Size() != f.Taille || st.ModTime().UnixNano() != f.ns {
+	if err2 != nil || !st.Mode().IsRegular() || st.Size() != f.Taille || f.ns != 0 && st.ModTime().UnixNano() != f.ns {
 		erreur(w, 410, "fichier_change")
 		return
 	}
@@ -310,6 +338,15 @@ func (s *Serveur) accuser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, ok := s.boite.trouver(r.PathValue("id"))
+	if !ok {
+		s.etat.mu.Lock()
+		c := s.etat.colisPret(app, r.PathValue("id"))
+		s.etat.mu.Unlock()
+		if c != nil {
+			s.accuserColis(w, app, c)
+			return
+		}
+	}
 	if !ok { // retiré de la boîte entre-temps : rien à retenir
 		repondre(w, 200, map[string]any{"ok": true})
 		return
@@ -389,13 +426,24 @@ func (s *Serveur) autoriserReception(id string, oui bool) error {
 	return s.etat.sauverAppareils()
 }
 
-// état de la boîte pour l'administration
+func (s *Serveur) autoriserExpedition(id string, oui bool) error {
+	s.etat.mu.Lock()
+	defer s.etat.mu.Unlock()
+	a := s.etat.app[id]
+	if a == nil {
+		return fmt.Errorf("appareil inconnu")
+	}
+	a.Expedition = oui
+	return s.etat.sauverAppareils()
+}
+
+// état de la boîte et des colis pour l'administration
 func (s *Serveur) vueBoite() []map[string]string {
 	l := []map[string]string{}
-	if s.boite == nil {
-		return l
+	var tous []fichierBoite
+	if s.boite != nil {
+		tous = s.boite.Lister()
 	}
-	tous := s.boite.Lister()
 	s.etat.mu.Lock()
 	defer s.etat.mu.Unlock()
 	for _, f := range tous {
@@ -410,6 +458,17 @@ func (s *Serveur) vueBoite() []map[string]string {
 			l = append(l, map[string]string{"chemin": f.Chemin, "taille": strconv.FormatInt(f.Taille, 10),
 				"appareil": a.Nom, "etat": etat})
 		}
+	}
+	for _, c := range s.etat.colis {
+		etat, nom := "en attente (colis)", c.Pour
+		if !c.Recu.IsZero() {
+			etat = "récupéré le " + c.Recu.Local().Format("2006-01-02 15:04") + " (colis)"
+		}
+		if a := s.etat.app[c.Pour]; a != nil {
+			nom = a.Nom
+		}
+		l = append(l, map[string]string{"chemin": c.Chemin, "taille": strconv.FormatInt(c.Taille, 10),
+			"appareil": nom, "etat": etat})
 	}
 	sort.SliceStable(l, func(i, j int) bool { return l[i]["chemin"] < l[j]["chemin"] })
 	return l

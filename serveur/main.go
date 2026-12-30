@@ -9,6 +9,7 @@ package main
 //   ramier revoquer <id>                coupe un appareil
 //   ramier envois                       envois en cours
 //   ramier reception <id> oui|non       autorise un appareil à recevoir la boîte d'envoi
+//   ramier expedition <id> oui|non      autorise un appareil à envoyer des fichiers aux autres
 //   ramier boite                        fichiers de la boîte d'envoi : en attente ou récupérés
 //
 // Les commandes d'administration parlent au service par 127.0.0.1:8081, qui
@@ -43,7 +44,7 @@ func env(nom, defaut string) string {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage : ramier serveur | inviter [libellé] [durée] [reception] | appareils | revoquer <id> | envois | reception <id> oui|non | boite")
+		fmt.Fprintln(os.Stderr, "usage : ramier serveur | inviter [libellé] [durée] [reception] | appareils | revoquer <id> | envois | reception <id> oui|non | expedition <id> oui|non | boite")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -77,10 +78,15 @@ func main() {
 			etat := "actif"
 			if a.Revoque {
 				etat = "RÉVOQUÉ"
-			} else if a.Reception {
-				etat = "actif+réc"
+			} else {
+				if a.Reception {
+					etat += "+réc"
+				}
+				if a.Expedition {
+					etat += "+exp"
+				}
 			}
-			fmt.Printf("%s  %-20s  %-9s  appairé %s  vu %s  (%s)\n", a.ID, a.Nom, etat,
+			fmt.Printf("%s  %-20s  %-13s  appairé %s  vu %s  (%s)\n", a.ID, a.Nom, etat,
 				a.Cree.Local().Format("2006-01-02 15:04"), a.VuLe.Local().Format("2006-01-02 15:04"), a.Invitation)
 		}
 	case "revoquer":
@@ -95,12 +101,12 @@ func main() {
 		for _, e := range l {
 			fmt.Printf("%v  %v  %v/%v morceaux  %v octets  maj %v\n", e["id"], e["chemin"], e["recus"], e["nb"], e["taille"], e["maj"])
 		}
-	case "reception":
+	case "reception", "expedition":
 		if len(os.Args) < 4 || os.Args[3] != "oui" && os.Args[3] != "non" {
-			log.Fatal("reception <id> oui|non")
+			log.Fatalf("%s <id> oui|non", os.Args[1])
 		}
-		admin("POST", "/admin/reception?id="+url.QueryEscape(os.Args[2])+"&oui="+os.Args[3], nil)
-		fmt.Println("réception :", os.Args[3])
+		admin("POST", "/admin/"+os.Args[1]+"?id="+url.QueryEscape(os.Args[2])+"&oui="+os.Args[3], nil)
+		fmt.Println(os.Args[1], ":", os.Args[3])
 	case "boite":
 		var l []map[string]string
 		admin("GET", "/admin/boite", &l)
@@ -238,6 +244,15 @@ func (s *Serveur) routesAdmin() http.Handler {
 			return
 		}
 		s.journal.Printf("appareil %s, réception : %s", q.Get("id"), q.Get("oui"))
+		repondre(w, 200, map[string]bool{"ok": true})
+	})
+	m.HandleFunc("POST /admin/expedition", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if err := s.autoriserExpedition(q.Get("id"), q.Get("oui") == "oui"); err != nil {
+			erreur(w, 404, err.Error())
+			return
+		}
+		s.journal.Printf("appareil %s, expédition : %s", q.Get("id"), q.Get("oui"))
 		repondre(w, 200, map[string]bool{"ok": true})
 	})
 	m.HandleFunc("GET /admin/boite", func(w http.ResponseWriter, r *http.Request) {

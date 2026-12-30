@@ -1,5 +1,14 @@
 # Journal des versions — Ramier
 
+### 1.2.0
+
+- Envoyer directement à un autre PC : si le serveur l'autorise, une liste « Envoyer à » permet de
+  choisir le destinataire. Ramier indique quand le fichier a été récupéré ; le serveur n'en garde
+  alors aucune copie. Tant qu'il attend, l'envoi peut être annulé.
+- Send straight to another PC: if the server allows it, a “Send to” list lets you pick the
+  recipient. Ramier shows when the file has been collected; the server then keeps no copy.
+  While it is waiting, it can still be cancelled.
+
 ### 1.1.0
 
 - Réception : Ramier récupère aussi les fichiers que le serveur propose à ce PC (onglet « Reçus »),

@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	version         = "1.1.0"
+	version         = "1.2.0"
 	morceauMin      = 1 << 20  // 1 Mio
 	morceauMax      = 64 << 20 // 64 Mio (Cloudflare refuse > 100 Mo par requête)
 	maxMorceaux     = 1 << 22  // 4 M morceaux
@@ -86,6 +86,8 @@ func (s *Serveur) Routes() http.Handler {
 	m.HandleFunc("PUT /v1/envois/{id}/{n}", s.recevoirMorceau)
 	m.HandleFunc("POST /v1/envois/{id}/fin", s.terminer)
 	m.HandleFunc("DELETE /v1/envois/{id}", s.annuler)
+	m.HandleFunc("GET /v1/colis", s.listerColis)
+	m.HandleFunc("DELETE /v1/colis/{id}", s.annulerColis)
 	m.HandleFunc("GET /v1/boite", s.listerBoite)
 	m.HandleFunc("GET /v1/boite/{id}/{n}", s.envoyerMorceau)
 	m.HandleFunc("POST /v1/boite/{id}/recu", s.accuser)
@@ -203,7 +205,7 @@ func (s *Serveur) moi(w http.ResponseWriter, r *http.Request) {
 		libre = 0
 	}
 	repondre(w, 200, map[string]any{"appareil": app.ID, "nom": app.Nom, "libre": libre,
-		"version": version, "morceau_max": morceauMax})
+		"version": version, "morceau_max": morceauMax, "destinataires": s.destinataires(app)})
 }
 
 // ---------- envois ----------
@@ -233,6 +235,7 @@ func (s *Serveur) creerEnvoi(w http.ResponseWriter, r *http.Request) {
 		Taille  int64  `json:"taille"`
 		Morceau int64  `json:"taille_morceau"`
 		Modifie int64  `json:"modifie"`
+		Pour    string `json:"pour"`
 	}
 	if json.Unmarshal(corps, &q) != nil {
 		erreur(w, 400, "json")
@@ -252,6 +255,15 @@ func (s *Serveur) creerEnvoi(w http.ResponseWriter, r *http.Request) {
 		erreur(w, 400, "trop_de_morceaux")
 		return
 	}
+	if q.Pour != "" {
+		s.etat.mu.Lock()
+		permis := app.Expedition && s.etat.peutRecevoir(q.Pour)
+		s.etat.mu.Unlock()
+		if !permis {
+			erreur(w, 403, "destinataire")
+			return
+		}
+	}
 	// reprise : même appareil, même chemin, même taille, même découpage, même
 	// date de modification (un fichier modifié ne reprend pas l'ancien envoi)
 	s.etat.mu.Lock()
@@ -261,7 +273,7 @@ func (s *Serveur) creerEnvoi(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ouverts++
-		if e.Chemin == chemin && e.Taille == q.Taille && e.TailleMorc == q.Morceau && e.Modifie == q.Modifie {
+		if e.Chemin == chemin && e.Taille == q.Taille && e.TailleMorc == q.Morceau && e.Modifie == q.Modifie && e.Pour == q.Pour {
 			v := vueEnvoi(e)
 			s.etat.mu.Unlock()
 			v["reprise"] = true
@@ -279,7 +291,7 @@ func (s *Serveur) creerEnvoi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	env := &Envoi{ID: nouvelID(), Appareil: app.ID, Chemin: chemin, Taille: q.Taille, TailleMorc: q.Morceau,
-		NbMorceaux: nb, Empreintes: make([]string, nb), Modifie: q.Modifie, Cree: time.Now().UTC(), Maj: time.Now().UTC()}
+		NbMorceaux: nb, Empreintes: make([]string, nb), Pour: q.Pour, Modifie: q.Modifie, Cree: time.Now().UTC(), Maj: time.Now().UTC()}
 	// fichier partiel (creux) sur le même disque que la destination : la
 	// finalisation est un simple renommage, sans recopie
 	if err := s.depot.MkdirAll(dossierEnCours, 0o700); err != nil {
@@ -466,6 +478,23 @@ func (s *Serveur) terminer(w http.ResponseWriter, r *http.Request) {
 		erreur(w, 404, "envoi_inconnu")
 		return
 	}
+	partiel := path.Join(dossierEnCours, e.ID+".part")
+	if _, err := s.depot.Lstat(partiel); err == nil {
+		s.depot.Chmod(partiel, 0o664)
+		if e.Modifie > 0 {
+			t := time.Unix(e.Modifie, 0)
+			s.depot.Chtimes(partiel, t, t)
+		}
+	} else if e.Pour == "" && errors.Is(err, fs.ErrNotExist) {
+		// rangé juste avant une coupure, ou effacé à la main : le client recommence
+		s.supprimer(e)
+		erreur(w, 410, "envoi_disparu")
+		return
+	}
+	if e.Pour != "" {
+		s.terminerColis(w, app, e)
+		return
+	}
 	if dir := path.Dir(e.Chemin); dir != "." {
 		if err := s.depot.MkdirAll(dir, 0o775); err != nil {
 			s.journal.Printf("dossier %s : %v", dir, err)
@@ -483,12 +512,6 @@ func (s *Serveur) terminer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		final = variante(e.Chemin, i)
-	}
-	partiel := path.Join(dossierEnCours, e.ID+".part")
-	s.depot.Chmod(partiel, 0o664)
-	if e.Modifie > 0 {
-		t := time.Unix(e.Modifie, 0)
-		s.depot.Chtimes(partiel, t, t)
 	}
 	if err := s.depot.Rename(partiel, final); err != nil {
 		s.journal.Printf("renommage %s : %v", final, err)
@@ -524,6 +547,11 @@ func (s *Serveur) annuler(w http.ResponseWriter, r *http.Request) {
 func (s *Serveur) supprimer(e *Envoi) {
 	s.depot.Remove(path.Join(dossierEnCours, e.ID+".part"))
 	s.etat.mu.Lock()
+	if s.etat.colis[e.ID] != nil { // finalisation commencée puis abandonnée
+		delete(s.etat.colis, e.ID)
+		s.etat.sauverColis()
+		s.depot.Remove(path.Join(dossierEnCours, e.ID+".colis"))
+	}
 	s.etat.SupprimerEnvoi(e.ID)
 	s.etat.mu.Unlock()
 }
@@ -531,6 +559,7 @@ func (s *Serveur) supprimer(e *Envoi) {
 // ménage : envois abandonnés, fichiers partiels orphelins
 func (s *Serveur) menage() {
 	s.menageAccuses()
+	garder := s.menageColis()
 	s.etat.mu.Lock()
 	var vieux []*Envoi
 	connus := map[string]bool{}
@@ -549,7 +578,7 @@ func (s *Serveur) menage() {
 		noms, _ := d.Readdirnames(-1)
 		d.Close()
 		for _, n := range noms {
-			if strings.HasSuffix(n, ".part") && !connus[n] {
+			if strings.HasSuffix(n, ".part") && !connus[n] || strings.HasSuffix(n, ".colis") && !garder[n] {
 				s.journal.Printf("fichier partiel orphelin supprimé : %s", n)
 				s.depot.Remove(path.Join(dossierEnCours, n))
 			}

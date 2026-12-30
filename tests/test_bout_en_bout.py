@@ -243,3 +243,46 @@ def test_reception_avec_coupure(serveur, tmp_path):
     for rel, data in fichiers.items():
         assert (tmp_path / "recus" / rel).read_bytes() == data, rel
     assert sum(p.is_file() for p in (tmp_path / "recus").rglob("*")) == len(fichiers)
+
+
+def test_d_un_pc_a_l_autre(serveur, tmp_path):
+    """Envoi destiné à un autre PC : lui seul le reçoit, l'expéditeur le sait
+    (même après avoir fermé Ramier), le serveur n'en garde rien."""
+    from ramier.moteur import DEPOSE
+    from ramier.reception import Recepteur
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(), b.mkdir()
+    exp, dst = appairer(serveur, a), appairer(serveur, b, "reception")
+    subprocess.run([str(BINAIRE), "expedition", exp.appareil, "oui"], check=True, capture_output=True)
+    fichiers = fabriquer(tmp_path / "src")
+    c = Client(exp.serveur, exp)
+    (d,) = c.moi()["destinataires"]
+    assert d == {"id": dst.appareil, "nom": "essai"} and Client(dst.serveur, dst).moi()["destinataires"] == []
+    m = Moteur(c, a, paralleles=6, morceau=2 * MIO)
+    m.demarrer()
+    m.ajouter([tmp_path / "src" / "Vacances"], d["id"], d["nom"])
+    assert attendre(m)["erreurs"] == 0
+    m.suivre_colis()
+    assert {t.etat for t in m.taches} == {DEPOSE}
+    # un colis repris avant d'être récupéré n'arrive pas
+    repris = next(t for t in m.taches if t.dest.endswith("IMG_0007.jpg"))
+    m.annuler(repris.ident)
+    fin = time.monotonic() + 10
+    while len(c.colis()) == len(fichiers) and time.monotonic() < fin:
+        time.sleep(0.05)
+    m.arreter()
+    del fichiers["Vacances/photos/IMG_0007.jpg"]
+    r = Recepteur(Client(dst.serveur, dst), b, b / "recus", periode=0.5)
+    r.demarrer()
+    while not all(x["recu"] for x in c.colis()) and time.monotonic() < fin + 20:
+        time.sleep(0.1)
+    r.arreter()
+    for rel, data in fichiers.items():
+        assert (b / "recus" / rel).read_bytes() == data, rel
+    assert sum(p.is_file() for p in (b / "recus").rglob("*")) == len(fichiers)
+    evenements = []
+    m2 = Moteur(c, a, rappel=lambda e, *x, **k: evenements.append(e))     # Ramier relancé
+    assert len(m2.taches) == len(fichiers) and not m2.bilan()["actif"]
+    m2.suivre_colis()
+    assert {t.etat for t in m2.taches} == {TERMINE} and evenements == ["recupere"] * len(fichiers)
+    assert not list((serveur.depot / ".ramier-en-cours").iterdir()) and not (serveur.depot / "Vacances").exists()

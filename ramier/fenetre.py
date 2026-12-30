@@ -13,13 +13,13 @@ from PyQt6.QtCore import Qt
 from . import __version__, arriere_plan
 from . import identite as I
 from .i18n import duree, langue, octets, tr
-from .moteur import ERREUR, MIO, MORCEAU_DEFAUT, PARALLELES_DEFAUT, TERMINE, Moteur
+from .moteur import ARRIVES, DEPOSE, ERREUR, MIO, MORCEAU_DEFAUT, PARALLELES_DEFAUT, TERMINE, Moteur
 from .protocole import Client, ErreurReseau, ErreurServeur, nom_du_poste
 from .reception import R_TERMINE, Recepteur
 
 NOM = "Ramier"
 CHOIX_CONNEXIONS = (1, 2, 4, 6, 8, 12, 16)
-FINIS = (TERMINE, R_TERMINE)
+FINIS = (*ARRIVES, "recupere", R_TERMINE)
 CHOIX_MORCEAUX = (8, 16, 32, 64)
 
 
@@ -102,6 +102,9 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.minuteur = QtCore.QTimer(self)
         self.minuteur.timeout.connect(self._rafraichir)
         self.minuteur.start(500)
+        self.minuteur_serveur = QtCore.QTimer(self)     # destinataires, place libre, fichiers récupérés
+        self.minuteur_serveur.timeout.connect(self._verifier_connexion)
+        self.minuteur_serveur.start(60_000)
         if self.identite:
             self._demarrer_moteur()
         if self._arriere_plan_voulu():
@@ -135,6 +138,17 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.bandeau.setWordWrap(True)
         self.bandeau.hide()
         lo.addWidget(self.bandeau)
+
+        self.ligne_dest = QtWidgets.QWidget()
+        ld = QtWidgets.QHBoxLayout(self.ligne_dest)
+        ld.setContentsMargins(0, 0, 0, 0)
+        ld.addWidget(QtWidgets.QLabel(tr("dest.envoyer_a")))
+        self.choix_dest = QtWidgets.QComboBox()
+        self.choix_dest.setMinimumWidth(320)
+        ld.addWidget(self.choix_dest)
+        ld.addStretch(1)
+        self.ligne_dest.hide()          # visible si le serveur propose des destinataires
+        lo.addWidget(self.ligne_dest)
 
         self.zone = ZoneDepot()
         self.zone.deposes.connect(self.ajouter)
@@ -306,10 +320,12 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         """Demande au serveur qui nous sommes et la place libre (en fond)."""
         if not self.identite:
             return
-        ident = self.identite
+        ident, moteur = self.identite, self.moteur
 
         def travail():
             try:
+                if moteur:
+                    moteur.suivre_colis()
                 self._connexion_signal.emit(Client(ident.serveur, ident, delai=20).moi())
             except (ErreurReseau, ErreurServeur) as e:
                 self._connexion_signal.emit(e)
@@ -324,6 +340,18 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             self._infos_serveur = tr("etat.injoignable", detail=str(rep)[:80])
         else:
             self._infos_serveur = tr("etat.connecte", serveur=hote, libre=octets(rep.get("libre", 0)))
+            self._maj_destinataires(rep.get("destinataires") or [], hote)
+
+    def _maj_destinataires(self, liste: list, hote: str):
+        voulu = [("", tr("dest.serveur", serveur=hote))] + [(str(d["id"]), str(d["nom"])) for d in liste]
+        actuel = [(self.choix_dest.itemData(i), self.choix_dest.itemText(i)) for i in range(self.choix_dest.count())]
+        if voulu != actuel:
+            choisi = self.choix_dest.currentData()
+            self.choix_dest.clear()
+            for ident, nom in voulu:
+                self.choix_dest.addItem(nom, ident)
+            self.choix_dest.setCurrentIndex(max(0, self.choix_dest.findData(choisi)))
+        self.ligne_dest.setVisible(bool(liste))
 
     def _sur_evenement(self, nature: str, tache, info: dict):
         if nature == "identite":
@@ -338,6 +366,11 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
                 QtWidgets.QApplication.alert(self)
                 self._verifier_connexion()
 
+        elif nature == "recupere":
+            texte = tr("dest.recupere", nom=tache.pour_nom, fichier=Path(tache.dest).name)
+            self._annoncer(texte)
+            if self.plateau:
+                self.plateau.showMessage(NOM, texte)
         elif nature == "reception_autorisee":
             self._montrer_onglet_recus(self.recepteur.autorise)
         elif nature == "recu":
@@ -470,7 +503,8 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         if not self.identite or self.moteur is None:
             if not self.demander_invitation():
                 return
-        n, taille = self.moteur.ajouter(chemins)
+        n, taille = self.moteur.ajouter(chemins, self.choix_dest.currentData() or "",
+                                       self.choix_dest.currentText() if self.choix_dest.currentData() else "")
         self._annoncer(tr("ajout.fait", n=n, taille=octets(taille)) if n else tr("ajout.rien"))
         self._rafraichir()
 
@@ -564,7 +598,9 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             self.b_nettoyer.setEnabled(False)
             return
         with self.moteur.verrou:
-            taches = [(t.ident, t.dest, t.taille, t.confirmes, t.etat, t.erreur, t.chemin_final)
+            taches = [(t.ident, f"{t.dest}  →  {t.pour_nom}" if t.pour else t.dest, t.taille, t.confirmes,
+                       "recupere" if t.pour and t.etat == TERMINE else t.etat, t.erreur,
+                       "" if t.pour else t.chemin_final)
                       for t in self.moteur.taches]
         b = self.moteur.bilan()
         vitesse = self.moteur.vitesse()
@@ -635,6 +671,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             if cellule.text() != texte:
                 cellule.setText(texte)
                 cellule.setForeground(QtGui.QColor("#B3261E" if etat == ERREUR else
+                                                   "#8A6A1F" if etat == DEPOSE else
                                                    "#2E8B6E" if etat in FINIS else "#22272E"))
             if etat in FINIS and final and final != dest:
                 table.item(i, 0).setToolTip(f"{dest} → {final}")

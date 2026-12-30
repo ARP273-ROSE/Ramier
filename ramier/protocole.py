@@ -149,10 +149,12 @@ class Client:
     def moi(self) -> dict:
         return self.requete("GET", "/v1/moi")
 
-    def creer(self, chemin: str, taille: int, morceau: int, modifie: int) -> dict:
-        corps = json.dumps({"chemin": chemin, "taille": taille, "taille_morceau": morceau,
-                            "modifie": modifie}).encode()
-        return self.requete("POST", "/v1/envois", corps)
+    def creer(self, chemin: str, taille: int, morceau: int, modifie: int, pour: str = "") -> dict:
+        """pour : identifiant du PC destinataire ("" : le dépôt du serveur)."""
+        d = {"chemin": chemin, "taille": taille, "taille_morceau": morceau, "modifie": modifie}
+        if pour:
+            d["pour"] = pour
+        return self.requete("POST", "/v1/envois", json.dumps(d).encode())
 
     def etat(self, ident: str) -> dict:
         return self.requete("GET", f"/v1/envois/{ident}")
@@ -166,6 +168,13 @@ class Client:
 
     def annuler(self, ident: str) -> dict:
         return self.requete("DELETE", f"/v1/envois/{ident}")
+
+    def colis(self) -> list:
+        """Ce que ce PC a envoyé à d'autres ; « recu » = 0 tant que ça attend."""
+        return self.requete("GET", "/v1/colis").get("colis") or []
+
+    def annuler_colis(self, ident: str) -> dict:
+        return self.requete("DELETE", f"/v1/colis/{ident}")
 
     # ---------- réception ----------
 

@@ -41,6 +41,8 @@ PARALLELES_DEFAUT = 6
 # états d'une tâche
 ATTENTE, PREPARATION, ENVOI, FINALISATION, TERMINE, ERREUR, ANNULE = (
     "attente", "preparation", "envoi", "finalisation", "termine", "erreur", "annule")
+DEPOSE = "depose"           # envoyé à un autre PC, qui ne l'a pas encore récupéré
+ARRIVES = (TERMINE, DEPOSE)
 ACTIFS = (PREPARATION, ENVOI, FINALISATION)
 
 # rang des travaux d'une même tâche (plus petit = plus urgent)
@@ -66,6 +68,9 @@ class Tache:
     detail: str = ""
     chemin_final: str = ""
     essais_complets: int = 0
+    pour: str = ""              # PC destinataire ("" : le dépôt du serveur)
+    pour_nom: str = ""
+    colis: str = ""
 
     def longueur(self, n: int) -> int:
         return self.taille - n * self.morceau if n == self.nb - 1 else self.morceau
@@ -143,7 +148,7 @@ class Moteur:
 
     # ---------- ajout de fichiers ----------
 
-    def ajouter(self, chemins) -> tuple[int, int]:
+    def ajouter(self, chemins, pour: str = "", pour_nom: str = "") -> tuple[int, int]:
         """Ajoute fichiers et dossiers (dossier : son nom + son arborescence).
         Rend (nombre de fichiers ajoutés, octets)."""
         nouvelles = []
@@ -163,9 +168,11 @@ class Moteur:
                 if t:
                     nouvelles.append(t)
         with self.verrou:
-            en_cours = {(t.source, t.taille, t.modifie_ns) for t in self.taches if t.etat not in (TERMINE, ANNULE)}
-            ajout = [t for t in nouvelles if (t.source, t.taille, t.modifie_ns) not in en_cours]
+            en_cours = {(t.source, t.taille, t.modifie_ns, t.pour) for t in self.taches
+                        if t.etat not in (TERMINE, ANNULE)}
+            ajout = [t for t in nouvelles if (t.source, t.taille, t.modifie_ns, pour) not in en_cours]
             for t in ajout:
+                t.pour, t.pour_nom = pour, pour_nom
                 t.ordre = next(self._ordre)
                 self.taches.append(t)
             self._journal_sale = True
@@ -192,7 +199,7 @@ class Moteur:
             t = self._trouver(ident)
             if t is None or t.etat in (TERMINE, ANNULE):
                 return
-            envoi = t.envoi
+            envoi = "colis:" + t.colis if t.etat == DEPOSE else t.envoi
             t.etat = ANNULE
             t.envoi = None
             self._journal_sale = True
@@ -241,9 +248,9 @@ class Moteur:
         with self.verrou:
             vivantes = [t for t in self.taches if t.etat not in (ANNULE,)]
             total = sum(t.taille for t in vivantes)
-            fait = sum(t.taille if t.etat == TERMINE else t.confirmes for t in vivantes)
+            fait = sum(t.taille if t.etat in ARRIVES else t.confirmes for t in vivantes)
             return {"total": total, "fait": fait,
-                    "fichiers": len(vivantes), "termines": sum(t.etat == TERMINE for t in vivantes),
+                    "fichiers": len(vivantes), "termines": sum(t.etat in ARRIVES for t in vivantes),
                     "erreurs": sum(t.etat == ERREUR for t in vivantes),
                     "actif": any(t.etat in ACTIFS or t.etat == ATTENTE for t in vivantes),
                     "hors_ligne": self.hors_ligne, "attente": max(0.0, self._attente_reseau - time.monotonic()),
@@ -311,7 +318,8 @@ class Moteur:
             # modifié depuis l'ajout : on repart sur la version actuelle
             with self.verrou:
                 t.taille, t.modifie_ns, t.envoi = st.st_size, st.st_mtime_ns, None
-        rep = self.client.creer(t.dest, t.taille, t.morceau, t.modifie_ns // 1_000_000_000)
+        rep = self.client.creer(t.dest, t.taille, t.morceau, t.modifie_ns // 1_000_000_000,
+                                *([t.pour] if t.pour else []))
         recus = _bits(rep["recus"], rep["nb_morceaux"])
         with self.verrou:
             if t.etat == ANNULE:
@@ -401,6 +409,8 @@ class Moteur:
             raise
         with self.verrou:
             t.etat, t.chemin_final, t.envoi = TERMINE, rep.get("chemin", t.dest), None
+            if t.pour:
+                t.etat, t.colis = DEPOSE, rep.get("colis", "")
             t.empreintes = []
             self._journal_sale = True
             self._alimenter()
@@ -410,10 +420,31 @@ class Moteur:
 
     def _annuler(self, t: Tache, n, envoi) -> None:
         try:
-            self.client.annuler(envoi)
+            if envoi.startswith("colis:"):
+                self.client.annuler_colis(envoi[6:])
+            else:
+                self.client.annuler(envoi)
         except ErreurServeur as e:
             if e.statut != 404:
                 raise
+
+    def suivre_colis(self) -> None:
+        """Demande au serveur quels fichiers ont été récupérés par leur destinataire."""
+        with self.verrou:
+            if not any(t.etat == DEPOSE for t in self.taches):
+                return
+        recus = {c["id"]: c.get("recu") for c in self.client.colis()}
+        arrives = []
+        with self.verrou:
+            for t in self.taches:
+                # absent de la liste : trace effacée après 30 jours, il a été récupéré
+                if t.etat == DEPOSE and recus.get(t.colis, 1):
+                    t.etat = TERMINE
+                    arrives.append(t)
+            self._journal_sale = self._journal_sale or bool(arrives)
+        self._ecrire_journal(force=bool(arrives))
+        for t in arrives:
+            self.rappel("recupere", t)
 
     def _recommencer(self, t: Tache, pourquoi: str) -> None:
         """Repart de zéro (fichier modifié, empreinte finale fausse) — 2 fois au plus."""
@@ -475,6 +506,9 @@ class Moteur:
         if e.passagere:
             self._echec_reseau(travail, str(e))
             return
+        if e.statut == 403 and e.motif == "destinataire":
+            self._echec_tache(t, "err.destinataire", str(e))
+            return
         if e.statut == 401 or (e.statut == 403 and e.motif != "invitation_invalide"):
             with self.verrou:
                 self.bloque = "identite"
@@ -490,7 +524,7 @@ class Moteur:
         if e.statut in (404, 410) and nature != "annuler":
             # envoi effacé côté serveur (ménage, annulation ailleurs) : on le recrée
             with self.verrou:
-                if t.etat not in (ANNULE, TERMINE, ERREUR, PREPARATION):
+                if t.etat not in (ANNULE, *ARRIVES, ERREUR, PREPARATION):
                     t.envoi, t.empreintes, t.confirmes = None, [], 0
                     t.etat = PREPARATION
                     self._pousser(t, "preparer")
@@ -502,7 +536,7 @@ class Moteur:
 
     def _echec_tache(self, t: Tache, cle: str, detail: str) -> None:
         with self.verrou:
-            if t.etat in (ANNULE, TERMINE):
+            if t.etat in (ANNULE, *ARRIVES):
                 return
             t.etat, t.erreur, t.detail = ERREUR, cle, detail
             # ses travaux restants deviennent sans objet
@@ -527,8 +561,9 @@ class Moteur:
             self._journal_sale = False
             self._dernier_journal = time.monotonic()
             d = [{"source": t.source, "dest": t.dest, "taille": t.taille, "modifie_ns": t.modifie_ns,
-                  "envoi": t.envoi, "morceau": t.morceau, "etat": t.etat if t.etat == ERREUR else ATTENTE,
-                  "erreur": t.erreur, "detail": t.detail}
+                  "envoi": t.envoi, "morceau": t.morceau, "etat": t.etat if t.etat in (ERREUR, DEPOSE) else ATTENTE,
+                  "erreur": t.erreur, "detail": t.detail, "pour": t.pour, "pour_nom": t.pour_nom,
+                  "colis": t.colis}
                  for t in self.taches if t.etat not in (TERMINE, ANNULE)]
         tmp = self._chemin_journal().with_suffix(".tmp")
         try:
@@ -552,7 +587,10 @@ class Moteur:
             except (KeyError, TypeError, ValueError):
                 continue
             t.envoi = x.get("envoi")
+            t.pour, t.pour_nom, t.colis = x.get("pour", ""), x.get("pour_nom", ""), x.get("colis", "")
             t.ordre = next(self._ordre)
+            if x.get("etat") == DEPOSE and t.colis:
+                t.etat = DEPOSE
             if x.get("etat") == ERREUR:
                 t.etat, t.erreur, t.detail = ERREUR, x.get("erreur", ""), x.get("detail", "")
             self.taches.append(t)
@@ -560,7 +598,7 @@ class Moteur:
     def _historique(self, t: Tache) -> None:
         try:
             with open(self.dossier / "historique.log", "a", encoding="utf-8") as f:
-                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{t.taille}\t{t.source}\t{t.chemin_final}\n")
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{t.taille}\t{t.source}\t{t.pour_nom + ": " if t.pour else ""}{t.chemin_final}\n")
         except OSError:
             pass
 

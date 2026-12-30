@@ -63,6 +63,7 @@ def test_envoi_depuis_la_fenetre(app, tmp_path, monkeypatch):
     w._rafraichir()
     assert w.table.rowCount() == 5
     assert "Tout est envoyé" in w.resume.text()
+    _attendre(app, lambda: w._infos_serveur)
     w._annonce_jusqua = 0
     w._rafraichir()
     assert "Connecté" in w.statusBar().currentMessage()
@@ -119,3 +120,42 @@ def test_instance_unique(app, tmp_path):
     assert len(recus) == 1 and recus[0][0].endswith("x.txt")
     a.fermer()
     assert not InstanceUnique(tmp_path).deja_lancee([])
+
+
+def test_choix_du_destinataire(app, tmp_path, monkeypatch):
+    from test_moteur import FauxServeur
+
+    from ramier import fenetre
+    from ramier import identite as I
+    cle, _ = I.nouvelle_cle()
+    I.enregistrer(tmp_path, I.Identite("https://depot.exemple.org", "c" * 32, cle))
+    srv = FauxServeur()
+    dest, pour, recus = [{"id": "d" * 32, "nom": "PC du salon"}], [], []
+    srv.moi = lambda: {"libre": 10**12, "destinataires": dest}
+    srv.boite = lambda: {"recoit": False}
+    creer, terminer = srv.creer, srv.terminer
+    srv.creer = lambda *a: (pour.append(a[4] if len(a) > 4 else ""), creer(*a[:4]))[1]
+    srv.terminer = lambda *a: {**terminer(*a), "colis": "e" * 32}
+    srv.colis = lambda: [{"id": "e" * 32, "recu": len(recus)}]
+    monkeypatch.setattr(fenetre, "Client", lambda *a, **k: srv)
+    (tmp_path / "a.txt").write_bytes(b"x")
+    w = fenetre.FenetrePrincipale(tmp_path)
+    w.show()
+    _attendre(app, lambda: w.ligne_dest.isVisible())
+    assert w.choix_dest.count() == 2 and not w.choix_dest.currentData()     # par défaut : le serveur
+    w.choix_dest.setCurrentIndex(1)
+    w.ajouter([str(tmp_path / "a.txt")])
+    _attendre(app, lambda: w.moteur.bilan()["termines"] == 1)
+    w._rafraichir()
+    assert pour == ["d" * 32]
+    assert "PC du salon" in w.table.item(0, 0).text() and "Attend" in w.table.item(0, 3).text()
+    recus.append(1)
+    w._verifier_connexion()
+    _attendre(app, lambda: "a récupéré" in w.statusBar().currentMessage())
+    w._rafraichir()
+    assert "Récupéré" in w.table.item(0, 3).text()
+    dest.clear()                        # droit retiré : le choix disparaît et revient au serveur
+    w._verifier_connexion()
+    _attendre(app, lambda: not w.ligne_dest.isVisible())
+    assert not w.choix_dest.currentData()
+    w.close()

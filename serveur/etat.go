@@ -27,6 +27,7 @@ type Appareil struct {
 	Revoque    bool      `json:"revoque"`
 	Invitation string    `json:"invitation"` // libellé de l'invitation utilisée
 	Reception  bool      `json:"reception"`  // peut récupérer les fichiers de la boîte d'envoi
+	Expedition bool      `json:"expedition"` // peut envoyer un fichier à un autre appareil
 }
 
 type Invitation struct {
@@ -45,6 +46,7 @@ type Envoi struct {
 	TailleMorc int64     `json:"taille_morceau"`
 	NbMorceaux int       `json:"nb_morceaux"`
 	Empreintes []string  `json:"empreintes"` // sha256 hex de chaque morceau reçu ("" = manquant)
+	Pour       string    `json:"pour"`       // appareil destinataire, "" = le dépôt
 	Modifie    int64     `json:"modifie"`    // date de modification d'origine (unix), 0 = inconnue
 	Cree       time.Time `json:"cree"`
 	Maj        time.Time `json:"maj"`
@@ -73,6 +75,7 @@ type Etat struct {
 	app     map[string]*Appareil
 	inv     map[string]*Invitation
 	envois  map[string]*Envoi
+	colis   map[string]*Colis
 	accuses map[string]map[string]accuse // appareil → id de fichier → accusé
 }
 
@@ -122,7 +125,7 @@ func ouvrirEtat(dossier string) (*Etat, error) {
 		return nil, err
 	}
 	e := &Etat{dossier: dossier, app: map[string]*Appareil{}, inv: map[string]*Invitation{}, envois: map[string]*Envoi{},
-		accuses: map[string]map[string]accuse{}}
+		accuses: map[string]map[string]accuse{}, colis: map[string]*Colis{}}
 	if err := lireJSON(filepath.Join(dossier, "appareils.json"), &e.app); err != nil {
 		return nil, fmt.Errorf("appareils.json : %w", err)
 	}
@@ -131,6 +134,9 @@ func ouvrirEtat(dossier string) (*Etat, error) {
 	}
 	if err := lireJSON(filepath.Join(dossier, "accuses.json"), &e.accuses); err != nil {
 		return nil, fmt.Errorf("accuses.json : %w", err)
+	}
+	if err := lireJSON(filepath.Join(dossier, "colis.json"), &e.colis); err != nil {
+		return nil, fmt.Errorf("colis.json : %w", err)
 	}
 	liste, err := os.ReadDir(filepath.Join(dossier, "envois"))
 	if err != nil {
@@ -205,6 +211,7 @@ type envoiDisque struct {
 	NbMorceaux int       `json:"nb_morceaux"`
 	Modifie    int64     `json:"modifie"`
 	Cree       time.Time `json:"cree"`
+	Pour       string    `json:"pour,omitempty"`
 }
 
 func (e *Etat) cheminEnvoi(id, ext string) string {
@@ -212,7 +219,7 @@ func (e *Etat) cheminEnvoi(id, ext string) string {
 }
 
 func (e *Etat) CreerEnvoi(env *Envoi) error {
-	d := envoiDisque{env.ID, env.Appareil, env.Chemin, env.Taille, env.TailleMorc, env.NbMorceaux, env.Modifie, env.Cree}
+	d := envoiDisque{env.ID, env.Appareil, env.Chemin, env.Taille, env.TailleMorc, env.NbMorceaux, env.Modifie, env.Cree, env.Pour}
 	if err := ecrireAtomique(e.cheminEnvoi(env.ID, ".json"), d); err != nil {
 		return err
 	}
@@ -250,7 +257,7 @@ func (e *Etat) chargerEnvoi(id string) (*Envoi, error) {
 		return nil, fmt.Errorf("description invalide")
 	}
 	env := &Envoi{ID: d.ID, Appareil: d.Appareil, Chemin: d.Chemin, Taille: d.Taille, TailleMorc: d.TailleMorc,
-		NbMorceaux: d.NbMorceaux, Empreintes: make([]string, d.NbMorceaux), Modifie: d.Modifie, Cree: d.Cree, Maj: d.Cree}
+		NbMorceaux: d.NbMorceaux, Empreintes: make([]string, d.NbMorceaux), Pour: d.Pour, Modifie: d.Modifie, Cree: d.Cree, Maj: d.Cree}
 	if st, err := os.Stat(e.cheminEnvoi(id, ".journal")); err == nil {
 		env.Maj = st.ModTime().UTC()
 	}

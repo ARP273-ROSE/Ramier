@@ -124,6 +124,13 @@ TEXTES: dict[str, dict[str, str]] = {
     "etat.termine": {"fr": "Envoyé ✓", "en": "Sent ✓"},
     "etat.erreur": {"fr": "Erreur", "en": "Error"},
     "etat.annule": {"fr": "Annulé", "en": "Cancelled"},
+    # ---- envoi vers un autre PC
+    "dest.envoyer_a": {"fr": "Envoyer à :", "en": "Send to:"},
+    "dest.serveur": {"fr": "Le serveur ({serveur})", "en": "The server ({serveur})"},
+    "etat.depose": {"fr": "Attend d'être récupéré", "en": "Waiting to be collected"},
+    "etat.recupere": {"fr": "Récupéré ✓", "en": "Collected ✓"},
+    "dest.recupere": {"fr": "{nom} a récupéré : {fichier}", "en": "{nom} collected: {fichier}"},
+    "err.destinataire": {"fr": "Ce destinataire n'est plus disponible", "en": "This recipient is no longer available"},
     # ---- réception
     "onglet.envois": {"fr": "Envois", "en": "Sent"},
     "onglet.recus": {"fr": "Reçus", "en": "Received"},

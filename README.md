@@ -22,6 +22,8 @@ without losing or corrupting anything. *(English below.)*
   rejeu). L'accès se donne par une **invitation à usage unique** et se retire à tout moment.
 - **Réception** (si le serveur l'autorise pour ce PC) : Ramier va chercher les fichiers déposés dans
   la boîte d'envoi du serveur, avec les mêmes garanties. Rien n'est ouvert côté PC.
+- **D'un PC à l'autre** (si le serveur l'autorise) : choisir le destinataire dans « Envoyer à ». Lui
+  seul reçoit le fichier, qui est effacé du serveur une fois récupéré.
 - Empêche la mise en veille du PC pendant un envoi.
 - Interface en français et en anglais, mises à jour automatiques signées, rapports d'incident
   (avec accord), manuel PDF (menu Aide).
@@ -47,6 +49,7 @@ ramier appareils                   # liste les PC autorisés
 ramier revoquer <id>               # retire l'accès d'un PC
 ramier envois                      # envois en cours
 ramier reception <id> oui|non      # ce PC peut-il recevoir la boîte d'envoi (RAMIER_BOITE) ?
+ramier expedition <id> oui|non     # ce PC peut-il envoyer aux PC qui reçoivent ?
 ramier boite                       # fichiers en attente ou récupérés
 ```
 
@@ -72,6 +75,8 @@ puis renommés une fois vérifiés : aucune recopie, aucun espace temporaire ail
   by a **single-use invitation** and can be revoked at any time.
 - **Receiving** (if the server allows it for this PC): Ramier fetches the files placed in the
   server's outbox, with the same guarantees. Nothing is opened on the PC side.
+- **PC to PC** (if the server allows it): pick the recipient in “Send to”. Only that PC receives the
+  file, which is erased from the server once collected.
 - Keeps the PC awake while sending. French and English interface, signed automatic updates,
   crash reports (with consent), PDF user guide (Help menu).
 

@@ -96,7 +96,39 @@ def main():
         w.moteur.arreter()
         w.close()
 
-        # 3. réception
+        # 3. envoi à un autre PC
+        def expediteur(nom, lg=lg):
+            s = FauxServeur()
+            s.moi = lambda: {"libre": 7_400_000_000_000, "destinataires": [{"id": "e" * 32, "nom": nom}]}
+            s.boite = lambda: {"recoit": False, "fichiers": []}
+            creer, fin = s.creer, s.terminer
+            s.creer = lambda *a: creer(*a[:4])
+            s.terminer = lambda i, h: {**fin(i, h), "colis": i}
+            s.colis = lambda: [{"id": t.colis, "recu": int("2041" in t.dest or "2042" in t.dest)}
+                               for t in w.moteur.taches if t.colis]
+            return s
+
+        srv = expediteur({"fr": "PC du salon", "en": "Living room PC"}[lg])
+        fenetre.Client = lambda *a, **k: srv
+        w = fenetre.FenetrePrincipale(tmp)
+        w.resize(1000, 640)
+        w.show()
+        attendre(app, 0.5)
+        w.choix_dest.setCurrentIndex(1)
+        w.ajouter([str(tmp / "src" / "Vacances 2026" / "Photos")])
+        while w.moteur.bilan()["actif"]:
+            attendre(app, 0.2)
+        w._verifier_connexion()
+        attendre(app, 1.0)
+        w._annonce_jusqua = 0
+        w._rafraichir()
+        w.grab().save(str(ICI / f"capture_destinataire-{lg}.png"))
+        w._arreter_moteurs()
+        w.close()
+        for f in ("journal.json",):
+            (tmp / f).unlink(missing_ok=True)
+
+        # 4. réception
         boite = FausseBoite({"Photos de Noël/IMG_3107.jpg": b"x" * 5_200_000,
                              "Photos de Noël/IMG_3108.jpg": b"y" * 6_100_000,
                              "Film de famille.mkv": b"z" * 80_000_000})
