@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,13 +27,14 @@ import (
 )
 
 const (
-	version         = "1.2.0"
-	morceauMin      = 1 << 20  // 1 Mio
+	version         = "1.3.0"
+	morceauMin      = 1 << 20 // 1 Mio
+	surcoutColis    = 28      // par morceau chiffré de bout en bout : nonce + sceau
+	maxEnveloppe    = 8 << 10
 	morceauMax      = 64 << 20 // 64 Mio (Cloudflare refuse > 100 Mo par requête)
 	maxMorceaux     = 1 << 22  // 4 M morceaux
 	maxTaille       = 1 << 46  // 64 Tio
 	maxEnvoisOuvert = 512      // envois non terminés par appareil
-	margeDisque     = 2 << 30  // toujours laisser 2 Gio libres
 	maxCorpsJSON    = 64 << 10
 	dureeAbandon    = 30 * 24 * time.Hour // envoi sans nouvelle depuis 30 j : supprimé
 )
@@ -40,6 +43,10 @@ type Serveur struct {
 	etat            *Etat
 	depot           *os.Root
 	depotChemin     string
+	marge           int64            // octets à toujours laisser libres
+	cle             *ecdh.PrivateKey // identité X25519 du serveur
+	sessions        sessions
+	demarre         int64  // heure de démarrage (unix)
 	boite           *Boite // nil : pas de boîte d'envoi
 	journal         *log.Logger
 	nonces          *nonces
@@ -56,6 +63,13 @@ func erreur(w http.ResponseWriter, code int, motif string) {
 }
 
 func repondre(w http.ResponseWriter, code int, v any) {
+	if p, ok := w.(*pli); ok && code < 300 {
+		b, _ := json.Marshal(v)
+		e := p.ecrire(code, int64(len(b)))
+		e.Write(b)
+		e.finir()
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -63,34 +77,49 @@ func repondre(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// lit un petit corps JSON, renvoie aussi son sha256 (pour la signature)
+// lit un petit corps JSON (déchiffré s'il est scellé), renvoie aussi le sha256
+// des octets reçus (pour la signature)
 func lireCorps(w http.ResponseWriter, r *http.Request) ([]byte, string, bool) {
+	// un petit corps arrive vite : pas de connexion tenue ouverte au goutte-à-goutte
+	c := http.NewResponseController(w)
+	c.SetReadDeadline(time.Now().Add(30 * time.Second))
+	defer c.SetReadDeadline(time.Time{})
 	corps, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCorpsJSON))
 	if err != nil {
 		erreur(w, http.StatusRequestEntityTooLarge, "corps_trop_grand")
 		return nil, "", false
 	}
 	h := sha256.Sum256(corps)
+	if p, ok := w.(*pli); ok {
+		l := p.lire(bytes.NewReader(corps))
+		defer l.fermer()
+		if corps, err = io.ReadAll(l); err != nil {
+			erreur(w, 400, "scelle")
+			return nil, "", false
+		}
+	}
 	return corps, hex.EncodeToString(h[:]), true
 }
 
 func (s *Serveur) Routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /v1/sante", func(w http.ResponseWriter, r *http.Request) {
-		repondre(w, 200, map[string]any{"ok": true, "version": version, "heure": time.Now().Unix()})
+		repondre(w, 200, map[string]any{"ok": true, "heure": time.Now().Unix(),
+			"cle": base64.StdEncoding.EncodeToString(s.cle.PublicKey().Bytes())})
 	})
 	m.HandleFunc("POST /v1/appairage", s.appairer)
-	m.HandleFunc("GET /v1/moi", s.moi)
-	m.HandleFunc("POST /v1/envois", s.creerEnvoi)
-	m.HandleFunc("GET /v1/envois/{id}", s.lireEnvoi)
-	m.HandleFunc("PUT /v1/envois/{id}/{n}", s.recevoirMorceau)
-	m.HandleFunc("POST /v1/envois/{id}/fin", s.terminer)
-	m.HandleFunc("DELETE /v1/envois/{id}", s.annuler)
-	m.HandleFunc("GET /v1/colis", s.listerColis)
-	m.HandleFunc("DELETE /v1/colis/{id}", s.annulerColis)
-	m.HandleFunc("GET /v1/boite", s.listerBoite)
-	m.HandleFunc("GET /v1/boite/{id}/{n}", s.envoyerMorceau)
-	m.HandleFunc("POST /v1/boite/{id}/recu", s.accuser)
+	m.HandleFunc("POST /v1/session", s.ouvrirSession)
+	m.HandleFunc("GET /v1/moi", s.scellee(s.moi))
+	m.HandleFunc("POST /v1/envois", s.scellee(s.creerEnvoi))
+	m.HandleFunc("GET /v1/envois/{id}", s.scellee(s.lireEnvoi))
+	m.HandleFunc("PUT /v1/envois/{id}/{n}", s.scellee(s.recevoirMorceau))
+	m.HandleFunc("POST /v1/envois/{id}/fin", s.scellee(s.terminer))
+	m.HandleFunc("DELETE /v1/envois/{id}", s.scellee(s.annuler))
+	m.HandleFunc("GET /v1/colis", s.scellee(s.listerColis))
+	m.HandleFunc("DELETE /v1/colis/{id}", s.scellee(s.annulerColis))
+	m.HandleFunc("GET /v1/boite", s.scellee(s.listerBoite))
+	m.HandleFunc("GET /v1/boite/{id}/{n}", s.scellee(s.envoyerMorceau))
+	m.HandleFunc("POST /v1/boite/{id}/recu", s.scellee(s.accuser))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { erreur(w, 404, "introuvable") })
 	return m
 }
@@ -135,17 +164,25 @@ func (s *Serveur) appairer(w http.ResponseWriter, r *http.Request) {
 		Code string `json:"code"`
 		Nom  string `json:"nom"`
 		Cle  string `json:"cle"`
+		Dh   string `json:"dh"`
+	}
+	corps, cleReponse, ok := s.ouvrirAppairage(corps)
+	if !ok {
+		s.echecsAppairage.Compter(ip)
+		erreur(w, 400, "scelle")
+		return
 	}
 	if json.Unmarshal(corps, &q) != nil {
 		erreur(w, 400, "json")
 		return
 	}
 	cle, err := base64.StdEncoding.DecodeString(q.Cle)
-	if err != nil || len(cle) != ed25519.PublicKeySize {
+	dh := clePublique(q.Dh)
+	if err != nil || len(cle) != ed25519.PublicKeySize || dh == nil {
 		erreur(w, 400, "cle")
 		return
 	}
-	nom := strings.TrimSpace(q.Nom)
+	nom := strings.TrimSpace(strings.Map(sansControle, q.Nom))
 	if nom == "" || len(nom) > 100 {
 		nom = "poste"
 	}
@@ -161,7 +198,7 @@ func (s *Serveur) appairer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inv.Utilisee = true
-	a := &Appareil{ID: nouvelID(), Nom: nom, Cle: cle, Cree: time.Now().UTC(), VuLe: time.Now().UTC(), Invitation: inv.Libelle, Reception: inv.Reception}
+	a := &Appareil{ID: nouvelID(), Nom: nom, Cle: cle, Dh: dh.Bytes(), Cree: time.Now().UTC(), VuLe: time.Now().UTC(), Invitation: inv.Libelle, Reception: inv.Reception, Boite: inv.Boite, Expedition: inv.Expedition}
 	s.etat.app[a.ID] = a
 	err1 := s.etat.sauverInvitations()
 	err2 := s.etat.sauverAppareils()
@@ -171,7 +208,9 @@ func (s *Serveur) appairer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.journal.Printf("appareil appairé : %s « %s » (invitation %s) depuis %s", a.ID, nom, inv.Libelle, ip)
-	repondre(w, 200, map[string]string{"appareil": a.ID})
+	rep, _ := json.Marshal(map[string]string{"appareil": a.ID})
+	repondre(w, 200, map[string]string{"boite": base64.StdEncoding.EncodeToString(
+		aes256(cleReponse).Seal(nil, make([]byte, 12), rep, nil))})
 }
 
 // ---------- espace disque ----------
@@ -192,11 +231,11 @@ func (s *Serveur) espaceLibre() int64 {
 		}
 	}
 	s.etat.mu.Unlock()
-	return libre - margeDisque
+	return libre - s.marge
 }
 
 func (s *Serveur) moi(w http.ResponseWriter, r *http.Request) {
-	app, ok := s.authentifier(w, r, hex.EncodeToString(sha256.New().Sum(nil)))
+	app, ok := s.authentifier(w, r, empreinteVide)
 	if !ok {
 		return
 	}
@@ -236,17 +275,32 @@ func (s *Serveur) creerEnvoi(w http.ResponseWriter, r *http.Request) {
 		Morceau int64  `json:"taille_morceau"`
 		Modifie int64  `json:"modifie"`
 		Pour    string `json:"pour"`
+		Env     string `json:"enveloppe"`
 	}
 	if json.Unmarshal(corps, &q) != nil {
 		erreur(w, 400, "json")
 		return
 	}
-	chemin, err := assainirChemin(q.Chemin)
-	if err != nil {
-		erreur(w, 400, "chemin")
-		return
+	chemin, maxi := "", int64(morceauMax)
+	if q.Pour == "" {
+		var err error
+		if chemin, err = assainirChemin(q.Chemin); err != nil {
+			erreur(w, 400, "chemin")
+			return
+		}
+		if fichierPiege(chemin) {
+			erreur(w, 400, "raccourci")
+			return
+		}
+		q.Env = ""
+	} else { // chiffré de bout en bout : le serveur ne connaît ni le nom ni la date
+		if _, err := base64.StdEncoding.DecodeString(q.Env); err != nil || q.Env == "" || len(q.Env) > maxEnveloppe {
+			erreur(w, 400, "enveloppe")
+			return
+		}
+		q.Modifie, maxi = 0, morceauMax+surcoutColis
 	}
-	if q.Taille < 0 || q.Taille > maxTaille || q.Morceau < morceauMin || q.Morceau > morceauMax {
+	if q.Taille < 0 || q.Taille > maxTaille || q.Morceau < morceauMin || q.Morceau > maxi {
 		erreur(w, 400, "taille")
 		return
 	}
@@ -273,7 +327,7 @@ func (s *Serveur) creerEnvoi(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ouverts++
-		if e.Chemin == chemin && e.Taille == q.Taille && e.TailleMorc == q.Morceau && e.Modifie == q.Modifie && e.Pour == q.Pour {
+		if e.Chemin == chemin && e.Taille == q.Taille && e.TailleMorc == q.Morceau && e.Modifie == q.Modifie && e.Pour == q.Pour && e.Enveloppe == q.Env {
 			v := vueEnvoi(e)
 			s.etat.mu.Unlock()
 			v["reprise"] = true
@@ -291,10 +345,11 @@ func (s *Serveur) creerEnvoi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	env := &Envoi{ID: nouvelID(), Appareil: app.ID, Chemin: chemin, Taille: q.Taille, TailleMorc: q.Morceau,
-		NbMorceaux: nb, Empreintes: make([]string, nb), Pour: q.Pour, Modifie: q.Modifie, Cree: time.Now().UTC(), Maj: time.Now().UTC()}
+		NbMorceaux: nb, Empreintes: make([]string, nb), Pour: q.Pour, Enveloppe: q.Env, Modifie: q.Modifie, Cree: time.Now().UTC(), Maj: time.Now().UTC()}
 	// fichier partiel (creux) sur le même disque que la destination : la
 	// finalisation est un simple renommage, sans recopie
-	if err := s.depot.MkdirAll(dossierEnCours, 0o700); err != nil {
+	err := s.depot.MkdirAll(dossierEnCours, 0o700)
+	if err != nil {
 		s.journal.Printf("création %s : %v", dossierEnCours, err)
 		erreur(w, 500, "disque")
 		return
@@ -317,6 +372,9 @@ func (s *Serveur) creerEnvoi(w http.ResponseWriter, r *http.Request) {
 		erreur(w, 500, "etat")
 		return
 	}
+	if env.Pour != "" {
+		chemin = "(chiffré)"
+	}
 	s.journal.Printf("envoi %s ouvert : %s (%d octets, %d morceaux) par %s", env.ID, chemin, q.Taille, nb, app.Nom)
 	repondre(w, 201, v)
 }
@@ -334,7 +392,7 @@ func (s *Serveur) envoiDe(app *Appareil, id string) *Envoi {
 }
 
 func (s *Serveur) lireEnvoi(w http.ResponseWriter, r *http.Request) {
-	app, ok := s.authentifier(w, r, hex.EncodeToString(sha256.New().Sum(nil)))
+	app, ok := s.authentifier(w, r, empreinteVide)
 	if !ok {
 		return
 	}
@@ -349,17 +407,11 @@ func (s *Serveur) lireEnvoi(w http.ResponseWriter, r *http.Request) {
 	repondre(w, 200, v)
 }
 
+// Corps d'un morceau, une fois ouvert : sha256 (32 octets) puis les données.
+// Le chiffrement authentifie chaque trame ; l'empreinte est recalculée sur ce
+// qui est réellement écrit.
 func (s *Serveur) recevoirMorceau(w http.ResponseWriter, r *http.Request) {
-	annonce := strings.ToLower(r.Header.Get("X-Ramier-Contenu"))
-	if len(annonce) != 64 {
-		erreur(w, 400, "empreinte")
-		return
-	}
-	if _, err := hex.DecodeString(annonce); err != nil {
-		erreur(w, 400, "empreinte")
-		return
-	}
-	app, ok := s.authentifier(w, r, annonce)
+	app, ok := s.authentifier(w, r, contenuTrames)
 	if !ok {
 		return
 	}
@@ -374,16 +426,8 @@ func (s *Serveur) recevoirMorceau(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attendu := e.LongueurMorceau(n)
-	if r.ContentLength >= 0 && r.ContentLength != attendu {
+	if r.ContentLength >= 0 && r.ContentLength != tailleScellee(attendu+sha256.Size) {
 		erreur(w, 400, "longueur")
-		return
-	}
-	s.etat.mu.Lock()
-	deja := e.Empreintes[n]
-	s.etat.mu.Unlock()
-	if deja == annonce {
-		io.Copy(io.Discard, io.LimitReader(r.Body, attendu))
-		repondre(w, 200, map[string]any{"ok": true, "deja": true})
 		return
 	}
 	cle := e.ID + ":" + strconv.Itoa(n)
@@ -392,9 +436,31 @@ func (s *Serveur) recevoirMorceau(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.enCours.Delete(cle)
-
 	// un morceau de 64 Mio sur une ligne lente : jusqu'à 15 min
 	http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Minute))
+	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
+	flux := w.(*pli).lire(r.Body)
+	defer flux.fermer()
+	var brute [sha256.Size]byte
+	if _, err := io.ReadFull(flux, brute[:]); err != nil {
+		erreur(w, 400, "scelle")
+		return
+	}
+	annonce := hex.EncodeToString(brute[:])
+	// lu APRÈS avoir réservé le morceau : un morceau vérifié n'est plus jamais
+	// réécrit, ses octets restent ceux de l'empreinte enregistrée
+	s.etat.mu.Lock()
+	deja := e.Empreintes[n]
+	s.etat.mu.Unlock()
+	if deja != "" && deja != annonce {
+		erreur(w, 422, "morceau_different")
+		return
+	}
+	if deja == annonce {
+		io.Copy(io.Discard, flux)
+		repondre(w, 200, map[string]any{"ok": true, "deja": true})
+		return
+	}
 	f, err := s.depot.OpenFile(path.Join(dossierEnCours, e.ID+".part"), os.O_WRONLY, 0)
 	if err != nil {
 		erreur(w, 410, "envoi_disparu")
@@ -403,7 +469,7 @@ func (s *Serveur) recevoirMorceau(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	hach := sha256.New()
 	ecrit, err := io.Copy(io.NewOffsetWriter(f, int64(n)*e.TailleMorc),
-		io.TeeReader(io.LimitReader(r.Body, attendu+1), hach))
+		io.TeeReader(io.LimitReader(flux, attendu+1), hach))
 	if err != nil || ecrit != attendu {
 		erreur(w, 400, "longueur")
 		return
@@ -530,7 +596,7 @@ func (s *Serveur) terminer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Serveur) annuler(w http.ResponseWriter, r *http.Request) {
-	app, ok := s.authentifier(w, r, hex.EncodeToString(sha256.New().Sum(nil)))
+	app, ok := s.authentifier(w, r, empreinteVide)
 	if !ok {
 		return
 	}
@@ -586,8 +652,22 @@ func (s *Serveur) menage() {
 	}
 }
 
-func (s *Serveur) creerInvitation(libelle string, duree time.Duration, reception bool) (string, error) {
+func (s *Serveur) creerInvitation(libelle string, duree time.Duration, droits ...string) (string, error) {
+	inv := &Invitation{Libelle: libelle, Expire: time.Now().Add(duree).UTC()}
+	for _, d := range droits {
+		switch d {
+		case "reception":
+			inv.Reception = true
+		case "boite": // le dossier n'a de sens que pour qui peut recevoir
+			inv.Reception, inv.Boite = true, true
+		case "expedition":
+			inv.Expedition = true
+		default:
+			return "", fmt.Errorf("droit inconnu : %s", d)
+		}
+	}
 	code := nouveauCode()
+	inv.Empreinte = empreinteCode(code)
 	s.etat.mu.Lock()
 	defer s.etat.mu.Unlock()
 	for k, inv := range s.etat.inv { // ménage des invitations mortes
@@ -595,21 +675,49 @@ func (s *Serveur) creerInvitation(libelle string, duree time.Duration, reception
 			delete(s.etat.inv, k)
 		}
 	}
-	s.etat.inv[empreinteCode(code)] = &Invitation{Empreinte: empreinteCode(code), Libelle: libelle,
-		Expire: time.Now().Add(duree).UTC(), Reception: reception}
+	s.etat.inv[inv.Empreinte] = inv
 	if err := s.etat.sauverInvitations(); err != nil {
 		return "", err
 	}
 	return code, nil
 }
 
+// revoquer coupe l'appareil et efface ce qu'il avait en route : ses envois
+// inachevés, ses colis pas encore récupérés et ceux qui l'attendaient.
 func (s *Serveur) revoquer(id string) error {
+	s.finMu.Lock() // aucune finalisation pendant ce temps
+	defer s.finMu.Unlock()
 	s.etat.mu.Lock()
-	defer s.etat.mu.Unlock()
 	a := s.etat.app[id]
 	if a == nil {
+		s.etat.mu.Unlock()
 		return fmt.Errorf("appareil inconnu")
 	}
 	a.Revoque = true
-	return s.etat.sauverAppareils()
+	s.sessions.oublier(id)
+	err := s.etat.sauverAppareils()
+	var envois []*Envoi
+	for _, e := range s.etat.envois {
+		if e.Appareil == id || e.Pour == id {
+			envois = append(envois, e)
+		}
+	}
+	var colis []*Colis
+	for k, c := range s.etat.colis {
+		if (c.De == id || c.Pour == id) && c.Recu.IsZero() {
+			colis = append(colis, c)
+			delete(s.etat.colis, k)
+		}
+	}
+	if len(colis) > 0 {
+		s.etat.sauverColis()
+	}
+	s.etat.mu.Unlock()
+	for _, e := range envois {
+		s.supprimer(e)
+	}
+	for _, c := range colis {
+		s.depot.Remove(c.fichier())
+	}
+	return err
 }

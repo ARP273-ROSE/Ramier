@@ -1,6 +1,8 @@
 """Fenêtre principale de Ramier."""
 from __future__ import annotations
 
+import base64
+import json
 import os
 import sys
 import threading
@@ -13,14 +15,40 @@ from PyQt6.QtCore import Qt
 from . import __version__, arriere_plan
 from . import identite as I
 from .i18n import duree, langue, octets, tr
-from .moteur import ARRIVES, DEPOSE, ERREUR, MIO, MORCEAU_DEFAUT, PARALLELES_DEFAUT, TERMINE, Moteur
+from . import scelle, style
+from .moteur import ARRIVES, DEPOSE, ERREUR, TERMINE, Moteur
 from .protocole import Client, ErreurReseau, ErreurServeur, nom_du_poste
 from .reception import R_TERMINE, Recepteur
 
 NOM = "Ramier"
-CHOIX_CONNEXIONS = (1, 2, 4, 6, 8, 12, 16)
 FINIS = (*ARRIVES, "recupere", R_TERMINE)
-CHOIX_MORCEAUX = (8, 16, 32, 64)
+PLEIN = 10_000
+
+
+class BarreDelegue(QtWidgets.QStyledItemDelegate):
+    """Barre de progression dessinée dans la cellule : une vraie barre par
+    ligne figerait la fenêtre sur un dossier de plusieurs milliers de fichiers."""
+
+    def paint(self, p, option, index):
+        super().paint(p, option, index)
+        valeur = index.data(Qt.ItemDataRole.UserRole)
+        if valeur is None:
+            return
+        cadre = QtCore.QRectF(option.rect).adjusted(6, 5, -6, -5)
+        p.save()
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        contour = QtGui.QPainterPath()
+        contour.addRoundedRect(cadre, 4, 4)
+        p.fillPath(contour, QtGui.QColor(style.CARTE))
+        p.setClipPath(contour)
+        p.fillRect(QtCore.QRectF(cadre.x(), cadre.y(), cadre.width() * valeur / PLEIN, cadre.height()),
+                   QtGui.QColor("#A9D3C5"))
+        p.setClipping(False)
+        p.setPen(QtGui.QColor(style.BORD))
+        p.drawPath(contour)
+        p.setPen(QtGui.QColor(style.ENCRE))
+        p.drawText(cadre, Qt.AlignmentFlag.AlignCenter, f"{valeur * 100 // PLEIN} %")
+        p.restore()
 
 
 class ZoneDepot(QtWidgets.QFrame):
@@ -76,6 +104,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
     _maj_signal = QtCore.pyqtSignal(object, bool)
     _evenement = QtCore.pyqtSignal(str, object, dict)
     _connexion_signal = QtCore.pyqtSignal(object)
+    _ajoutes = QtCore.pyqtSignal(int, object)
 
     def __init__(self, dossier: Path):
         super().__init__()
@@ -88,10 +117,12 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self._quitter = False
         self._recus_a_annoncer: list = []
         self._nb_recus = 0
+        self._destinataires = self._lire_destinataires()
         self._annonce_jusqua = 0.0
+        self._analyses = 0                  # dossiers en cours de lecture
         self.identite = I.charger(self.dossier)
-        self._lignes: dict[str, int] = {}
-        self._lignes_recus: dict[str, int] = {}
+        self._lignes: list = []
+        self._lignes_recus: list = []
         self._infos_serveur = ""
         self.setWindowTitle(NOM)
         self.resize(980, 640)
@@ -100,8 +131,9 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self._evenement.connect(self._sur_evenement)
         self._connexion_signal.connect(self._sur_connexion)
         self.minuteur = QtCore.QTimer(self)
-        self.minuteur.timeout.connect(self._rafraichir)
-        self.minuteur.start(500)
+        self.minuteur.timeout.connect(self._tic)
+        self.minuteur.start(100)
+        self._ajoutes.connect(self._apres_ajout)
         self.minuteur_serveur = QtCore.QTimer(self)     # destinataires, place libre, fichiers récupérés
         self.minuteur_serveur.timeout.connect(self._verifier_connexion)
         self.minuteur_serveur.start(60_000)
@@ -139,19 +171,8 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.bandeau.hide()
         lo.addWidget(self.bandeau)
 
-        self.ligne_dest = QtWidgets.QWidget()
-        ld = QtWidgets.QHBoxLayout(self.ligne_dest)
-        ld.setContentsMargins(0, 0, 0, 0)
-        ld.addWidget(QtWidgets.QLabel(tr("dest.envoyer_a")))
-        self.choix_dest = QtWidgets.QComboBox()
-        self.choix_dest.setMinimumWidth(320)
-        ld.addWidget(self.choix_dest)
-        ld.addStretch(1)
-        self.ligne_dest.hide()          # visible si le serveur propose des destinataires
-        lo.addWidget(self.ligne_dest)
-
         self.zone = ZoneDepot()
-        self.zone.deposes.connect(self.ajouter)
+        self.zone.deposes.connect(self._ajouter_apres_depot)
         self.zone.b_fichiers.clicked.connect(self._choisir_fichiers)
         self.zone.b_dossier.clicked.connect(self._choisir_dossier)
         lo.addWidget(self.zone)
@@ -181,8 +202,10 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         lo.addWidget(self.onglets, 1)
         self._montrer_onglet_recus(False)
         self.barre = QtWidgets.QProgressBar()
-        self.barre.setRange(0, 1000)
+        self.barre.setRange(0, PLEIN)
         self.barre.setTextVisible(False)
+        self._glisse = QtCore.QPropertyAnimation(self.barre, b"value", self)
+        self._glisse.setDuration(200)
         lo.addWidget(self.barre)
         bas = QtWidgets.QHBoxLayout()
         self.resume = QtWidgets.QLabel()
@@ -214,6 +237,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         table.setAcceptDrops(False)
+        table.setItemDelegateForColumn(2, BarreDelegue(table))
         return table
 
     # la fenêtre entière accepte aussi le dépôt (pas seulement la zone)
@@ -224,7 +248,11 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
     def dropEvent(self, ev):
         chemins = [u.toLocalFile() for u in ev.mimeData().urls() if u.isLocalFile()]
         if chemins:
-            self.ajouter(chemins)
+            self._ajouter_apres_depot(chemins)
+
+    def _ajouter_apres_depot(self, chemins: list):
+        # le dépôt doit être fini avant toute question, sinon l'Explorateur reste bloqué
+        QtCore.QTimer.singleShot(0, lambda: (self.activateWindow(), self.ajouter(chemins)))
 
     def _construire_menus(self):
         m = self.menuBar().addMenu(tr("menu.fichier"))
@@ -234,25 +262,6 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         m.addAction(tr("menu.quitter"), self.quitter).setShortcut("Ctrl+Q")
 
         r = self.menuBar().addMenu(tr("menu.reglages"))
-        sous = r.addMenu(tr("menu.connexions"))
-        groupe = QtGui.QActionGroup(self)
-        actuel = self.reglages.value("paralleles", PARALLELES_DEFAUT, type=int)
-        for n in CHOIX_CONNEXIONS:
-            a = sous.addAction(str(n))
-            a.setCheckable(True)
-            a.setChecked(n == actuel)
-            groupe.addAction(a)
-            a.triggered.connect(lambda _=False, v=n: self._regler("paralleles", v))
-        sous = r.addMenu(tr("menu.morceaux"))
-        groupe = QtGui.QActionGroup(self)
-        actuel = self.reglages.value("morceau_mio", MORCEAU_DEFAUT // MIO, type=int)
-        for n in CHOIX_MORCEAUX:
-            a = sous.addAction(octets(n * MIO))
-            a.setCheckable(True)
-            a.setChecked(n == actuel)
-            groupe.addAction(a)
-            a.triggered.connect(lambda _=False, v=n: self._regler("morceau_mio", v))
-        r.addSeparator()
         self.act_recevoir = r.addAction(tr("menu.recevoir"))
         self.act_recevoir.setCheckable(True)
         self.act_recevoir.setChecked(self.reglages.value("recevoir", True, type=bool))
@@ -295,7 +304,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
     # ------------------------------------------------------------ moteur
     @property
     def en_cours(self) -> bool:
-        if self.recepteur is not None and self.recepteur.en_cours:
+        if self._analyses or self.recepteur is not None and self.recepteur.en_cours:
             return True
         if self.moteur is None:
             return False
@@ -304,14 +313,10 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
 
     def _demarrer_moteur(self):
         client = Client(self.identite.serveur, self.identite)
-        paralleles = self.reglages.value("paralleles", PARALLELES_DEFAUT, type=int)
-        morceau = self.reglages.value("morceau_mio", MORCEAU_DEFAUT // MIO, type=int) * MIO
-        self.moteur = Moteur(client, self.dossier, paralleles=paralleles, morceau=morceau,
-                             rappel=lambda e, t=None, **k: self._evenement.emit(e, t, k))
+        self.moteur = Moteur(client, self.dossier, rappel=lambda e, t=None, **k: self._evenement.emit(e, t, k))
         self.moteur.demarrer()
         self.recepteur = Recepteur(Client(self.identite.serveur, self.identite), self.dossier,
-                                   self._dossier_reception(), paralleles=min(8, paralleles),
-                                   actif=self.act_recevoir.isChecked(),
+                                   self._dossier_reception(), actif=self.act_recevoir.isChecked(),
                                    rappel=lambda e, t=None, **k: self._evenement.emit(e, t, k))
         self.recepteur.demarrer()
         self._verifier_connexion()
@@ -340,18 +345,76 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             self._infos_serveur = tr("etat.injoignable", detail=str(rep)[:80])
         else:
             self._infos_serveur = tr("etat.connecte", serveur=hote, libre=octets(rep.get("libre", 0)))
-            self._maj_destinataires(rep.get("destinataires") or [], hote)
+            self._maj_destinataires(rep.get("destinataires") or [])
 
-    def _maj_destinataires(self, liste: list, hote: str):
-        voulu = [("", tr("dest.serveur", serveur=hote))] + [(str(d["id"]), str(d["nom"])) for d in liste]
-        actuel = [(self.choix_dest.itemData(i), self.choix_dest.itemText(i)) for i in range(self.choix_dest.count())]
-        if voulu != actuel:
-            choisi = self.choix_dest.currentData()
-            self.choix_dest.clear()
-            for ident, nom in voulu:
-                self.choix_dest.addItem(nom, ident)
-            self.choix_dest.setCurrentIndex(max(0, self.choix_dest.findData(choisi)))
-        self.ligne_dest.setVisible(bool(liste))
+    def _maj_destinataires(self, liste: list):
+        # La clé d'un PC ne change jamais : elle est retenue la première fois, et
+        # une autre clé pour le même PC (serveur compromis ?) l'écarte de la liste.
+        voulu, connues = [], dict(self._cles_connues)
+        for d in liste:
+            # < et > ôtés : Qt interpréterait du HTML dans une bulle d'aide
+            ident, cle = str(d["id"]), str(d.get("cle", ""))
+            nom = str(d["nom"]).translate({60: None, 62: None})[:80]
+            if connues.setdefault(ident, cle) == cle:
+                voulu.append((ident, nom, cle))
+            else:
+                self._annoncer(tr("dest.cle_changee", nom=nom), 60)
+        if voulu == self._destinataires and connues == self._cles_connues:
+            return
+        self._destinataires, self._cles_connues = voulu, connues
+        # retenu : au lancement suivant, la question est posée même avant la réponse du serveur
+        try:
+            (self.dossier / "destinataires.json").write_text(
+                json.dumps({"liste": voulu, "cles": connues}), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _lire_destinataires(self) -> list:
+        self._cles_connues = {}
+        try:
+            d = json.loads((self.dossier / "destinataires.json").read_text(encoding="utf-8"))
+            liste = [(str(i), str(n), str(c)) for i, n, c in d["liste"]]
+            self._cles_connues = {str(k): str(v) for k, v in d["cles"].items()}
+            return liste
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return []
+
+    def _demander_destinataire(self, chemins: list):
+        """(identifiant, nom, clé) du PC choisi, des vides pour le serveur, None si annulé."""
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle(tr("dest.titre"))
+        dlg.setMinimumWidth(420)
+        lo = QtWidgets.QVBoxLayout(dlg)
+        nom = Path(chemins[0]).name
+        texte = QtWidgets.QLabel(tr("dest.question", nom=nom) if len(chemins) == 1 else
+                                 tr("dest.question_plusieurs", nom=nom, n=len(chemins) - 1))
+        texte.setTextFormat(Qt.TextFormat.PlainText)
+        texte.setWordWrap(True)
+        lo.addWidget(texte)
+        choix = []
+
+        def choisir(valeur):
+            choix.append(valeur)
+            dlg.accept()
+
+        hote = QtCore.QUrl(self.identite.serveur).host()
+        for ident, libelle, cle in [*self._destinataires, ("", tr("dest.serveur", serveur=hote), "")]:
+            # « & » doublé : Qt en ferait un raccourci clavier
+            b = QtWidgets.QPushButton(libelle.replace("&", "&&"))
+            b.setMinimumHeight(40)
+            b.setAutoDefault(False)     # Entrée ne choisit pas à votre place
+            if cle:
+                b.setToolTip(tr("dest.code", code=scelle.code_poste(base64.b64decode(cle))))
+            b.clicked.connect(lambda _=False, v=(ident, libelle if ident else "", cle): choisir(v))
+            lo.addWidget(b)
+        lo.addSpacing(8)
+        annuler = QtWidgets.QPushButton(tr("dlg.annuler"))
+        annuler.setAutoDefault(False)
+        annuler.clicked.connect(dlg.reject)
+        lo.addWidget(annuler, 0, Qt.AlignmentFlag.AlignRight)
+        dlg.setFocus()
+        dlg.exec()
+        return choix[0] if choix else None
 
     def _sur_evenement(self, nature: str, tache, info: dict):
         if nature == "identite":
@@ -503,8 +566,25 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         if not self.identite or self.moteur is None:
             if not self.demander_invitation():
                 return
-        n, taille = self.moteur.ajouter(chemins, self.choix_dest.currentData() or "",
-                                       self.choix_dest.currentText() if self.choix_dest.currentData() else "")
+        pour = ("", "", "")
+        if self._destinataires:
+            pour = self._demander_destinataire(chemins)
+            if pour is None:
+                return
+        moteur = self.moteur
+        self._analyses += 1
+
+        def travail():      # un gros dossier se lit longtemps : jamais dans le fil de la fenêtre
+            n, taille = 0, 0
+            try:
+                n, taille = moteur.ajouter(chemins, *pour)
+            finally:
+                self._ajoutes.emit(n, taille)
+
+        threading.Thread(target=travail, daemon=True, name="ramier-ajout").start()
+
+    def _apres_ajout(self, n: int, taille):
+        self._analyses -= 1
         self._annoncer(tr("ajout.fait", n=n, taille=octets(taille)) if n else tr("ajout.rien"))
         self._rafraichir()
 
@@ -559,10 +639,10 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             base, code = lu
             QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                cle, pub = I.nouvelle_cle()
-                appareil = Client(base, delai=30).appairer(code, nom_du_poste(), pub)
+                ident = self._en_fond(dlg, lambda: I.appairer(base, code, nom_du_poste()))
             except ErreurServeur as e:
-                erreur.setText(tr("invit.trop") if e.statut == 429 else
+                erreur.setText(tr("invit.serveur_faux") if e.motif == "cle_serveur" else
+                               tr("invit.trop") if e.statut == 429 else
                                tr("invit.refusee") if e.statut == 403 else tr("invit.reseau", detail=str(e)))
                 return
             except ErreurReseau as e:
@@ -570,7 +650,6 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
                 return
             finally:
                 QtWidgets.QApplication.restoreOverrideCursor()
-            ident = I.Identite(base, appareil, cle)
             I.enregistrer(self.dossier, ident)
             self.identite = ident
             dlg.accept()
@@ -590,7 +669,39 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.information(self, NOM, tr("invit.ok"))
         return True
 
+    @staticmethod
+    def _en_fond(dlg, f):
+        """Exécute f hors du fil de la fenêtre, qui reste vivante, et rend son résultat."""
+        boucle, rendu = QtCore.QEventLoop(), {}
+
+        def travail():
+            try:
+                rendu["ok"] = f()
+            except Exception as e:  # noqa: BLE001 — relevée ci-dessous
+                rendu["erreur"] = e
+
+        fil = threading.Thread(target=travail, daemon=True, name="ramier-invitation")
+        guet = QtCore.QTimer()
+        guet.timeout.connect(lambda: fil.is_alive() or boucle.quit())
+        guet.start(50)
+        dlg.setEnabled(False)
+        fil.start()
+        try:
+            boucle.exec()
+        finally:
+            dlg.setEnabled(True)
+        if "erreur" in rendu:
+            raise rendu["erreur"]
+        return rendu["ok"]
+
     # ------------------------------------------------------------ affichage
+    def _tic(self):
+        """10 images par seconde, sauf si personne ne regarde ou si la liste est énorme."""
+        self._tour = getattr(self, "_tour", 0) + 1
+        lent = not self.isVisible() or self.isMinimized() or (self.moteur and len(self.moteur.taches) > 1000)
+        if not lent or self._tour % 5 == 0:
+            self._rafraichir()
+
     def _rafraichir(self):
         if self.moteur is None:
             self.resume.setText(tr("invit.necessaire"))
@@ -598,7 +709,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             self.b_nettoyer.setEnabled(False)
             return
         with self.moteur.verrou:
-            taches = [(t.ident, f"{t.dest}  →  {t.pour_nom}" if t.pour else t.dest, t.taille, t.confirmes,
+            taches = [(t.ident, f"{t.dest}  →  {t.pour_nom}" if t.pour else t.dest, t.taille, t.avance,
                        "recupere" if t.pour and t.etat == TERMINE else t.etat, t.erreur,
                        "" if t.pour else t.chemin_final)
                       for t in self.moteur.taches]
@@ -606,8 +717,14 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         vitesse = self.moteur.vitesse()
         self._lignes = self._remplir(self.table, self._lignes, taches)
         self._rafraichir_recus()
-        self.barre.setValue(int(1000 * b["fait"] / b["total"]) if b["total"] else 0)
-        if not b["fichiers"]:
+        if self._analyses:              # taille inconnue : la barre défile
+            self.barre.setRange(0, 0)
+        else:
+            self.barre.setRange(0, PLEIN)
+            self._glisser(int(PLEIN * b["fait"] / b["total"]) if b["total"] else self._avance_recus())
+        if self._analyses:
+            texte = tr("ajout.analyse")
+        elif not b["fichiers"]:
             texte = tr("bilan.vide")
         elif b["pause"]:
             texte = tr("bilan.pause")
@@ -633,7 +750,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
 
     def _rafraichir_recus(self):
         with self.recepteur.verrou:
-            recus = [(r.ident, r.chemin, r.taille, r.confirmes, r.etat, r.erreur, "")
+            recus = [(r.ident, r.chemin, r.taille, r.avance, r.etat, r.erreur, "")
                      for r in self.recepteur.receptions.values()]
         self._nb_recus = sum(x[4] == R_TERMINE for x in recus)
         self._lignes_recus = self._remplir(self.table_recus, self._lignes_recus, recus)
@@ -643,12 +760,36 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         if self.onglets.tabText(1) != titre:
             self.onglets.setTabText(1, titre)
 
-    def _remplir(self, table, lignes, taches) -> dict:
-        idents = [t[0] for t in taches]
-        if idents != list(lignes):
+    def _glisser(self, valeur: int):
+        """La barre glisse vers sa nouvelle valeur au lieu de sauter."""
+        if valeur < self.barre.value() or not self.isVisible():
+            self._glisse.stop()
+            self.barre.setValue(valeur)
+        elif valeur != self._glisse.endValue() or self._glisse.state() != self._glisse.State.Running:
+            self._glisse.stop()
+            self._glisse.setStartValue(self.barre.value())
+            self._glisse.setEndValue(valeur)
+            self._glisse.start()
+
+    def _avance_recus(self) -> int:
+        with self.recepteur.verrou:
+            l = [(r.taille, r.taille if r.etat == R_TERMINE else r.avance) for r in self.recepteur.receptions.values()]
+        total = sum(x[0] for x in l)
+        return int(PLEIN * sum(x[1] for x in l) / total) if total else 0
+
+    def _remplir(self, table, avant: list, taches: list) -> list:
+        """Met la table à jour en ne touchant qu'à ce qui a changé."""
+        if [t[0] for t in avant] != [t[0] for t in taches[:len(avant)]]:
+            table.setRowCount(0)
+            avant = []
+        if len(avant) != len(taches):
             table.setRowCount(len(taches))
-            lignes = {ident: i for i, ident in enumerate(idents)}
-            for i, (ident, dest, taille, *_rest) in enumerate(taches):
+        for i, tache in enumerate(taches):
+            neuf = i >= len(avant)
+            if not neuf and avant[i] == tache:
+                continue
+            ident, dest, taille, avance, etat, erreur, final = tache
+            if neuf:
                 item = QtWidgets.QTableWidgetItem(dest)
                 item.setData(Qt.ItemDataRole.UserRole, ident)
                 item.setToolTip(dest)
@@ -656,16 +797,13 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
                 t = QtWidgets.QTableWidgetItem(octets(taille))
                 t.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 table.setItem(i, 1, t)
-                barre = QtWidgets.QProgressBar()
-                barre.setRange(0, 1000)
-                barre.setTextVisible(True)
-                table.setCellWidget(i, 2, barre)
+                table.setItem(i, 2, QtWidgets.QTableWidgetItem())
                 table.setItem(i, 3, QtWidgets.QTableWidgetItem())
-        for i, (ident, dest, taille, confirmes, etat, erreur, final) in enumerate(taches):
-            barre = table.cellWidget(i, 2)
-            fait = taille if etat in FINIS else confirmes
-            barre.setValue(1000 if not taille and etat in FINIS else int(1000 * fait / taille) if taille else 0)
-            barre.setFormat(f"{100 * fait / taille:.0f} %" if taille else ("100 %" if etat in FINIS else ""))
+            elif avant[i][2] != taille:
+                table.item(i, 1).setText(octets(taille))
+            # 100 % seulement quand l'autre bout a confirmé
+            table.item(i, 2).setData(Qt.ItemDataRole.UserRole, PLEIN if etat in FINIS else
+                                     min(PLEIN * 99 // 100, PLEIN * avance // taille) if taille else 0)
             texte = tr(erreur) if etat == ERREUR and erreur else tr("etat." + etat)
             cellule = table.item(i, 3)
             if cellule.text() != texte:
@@ -675,7 +813,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
                                                    "#2E8B6E" if etat in FINIS else "#22272E"))
             if etat in FINIS and final and final != dest:
                 table.item(i, 0).setToolTip(f"{dest} → {final}")
-        return lignes
+        return taches
 
     def _menu_ligne(self, pos):
         ligne = self.table.rowAt(pos.y())
@@ -710,10 +848,6 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             self.moteur.retirer_terminees()
             self.recepteur.retirer_terminees()
             self._rafraichir()
-
-    def _regler(self, cle: str, valeur: int):
-        self.reglages.setValue(cle, valeur)
-        QtWidgets.QMessageBox.information(self, NOM, tr("menu.redemarrer"))
 
     def _question(self, texte: str) -> bool:
         """Oui / Non dans la langue de l'interface (les boutons standard de Qt
@@ -770,7 +904,8 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         logo = Path(__file__).resolve().parent.parent / "logo_128.png"
         if logo.exists():
             boite.setIconPixmap(QtGui.QPixmap(str(logo)))
-        boite.setText(tr("a_propos.texte", version=__version__))
+        code = tr("a_propos.code", code=scelle.code_poste(scelle.publique(self.identite.dh))) if self.identite else ""
+        boite.setText(tr("a_propos.texte", version=__version__) + code)
         boite.exec()
 
     def _basculer_rapports(self, coche: bool):
@@ -942,7 +1077,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             b = self.moteur.bilan()
             with self.moteur.verrou:
                 lignes = [f"{t.taille} o · {t.etat} · {t.erreur} {t.detail[:120]}" for t in self.moteur.taches[:200]]
-            etat = f"{b}\nvitesse {self.moteur.vitesse():.0f} o/s · {self.moteur.paralleles} fils\n" + "\n".join(lignes)
+            etat = f"{b}\nvitesse {self.moteur.vitesse():.0f} o/s · {self.moteur.regul.voulu} envois simultanés\n" + "\n".join(lignes)
         accord = reporting.consentement()
         if accord is not True:
             reporting.definir_consentement(True)

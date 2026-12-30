@@ -2,7 +2,7 @@
 
 C'est toujours ce PC qui va les chercher (une demande par minute) : rien n'est
 ouvert vers l'extérieur. Mêmes garanties que l'envoi : morceaux en parallèle,
-SHA-256 de chacun vérifié avant d'être écrit, reprise après coupure ou
+chacun authentifié avant d'être écrit, reprise après coupure ou
 fermeture, fichier rangé sous son vrai nom seulement une fois complet.
 
 Le serveur n'est pas cru sur parole : un chemin qui sortirait du dossier de
@@ -10,7 +10,6 @@ réception est refusé ici aussi, et rien n'est jamais écrasé ni ouvert.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -23,16 +22,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .moteur import _AntiVeille
-from .protocole import ErreurReseau, ErreurServeur
+from . import scelle
+from .machine import Profil, Regulateur, fil_discret
+from .protocole import Abandon, ErreurReseau, ErreurServeur
 
 PERIODE = 60.0
 MARGE_DISQUE = 1 << 30
 EN_COURS = ".ramier-en-cours"
 MORCEAU_MAX = 64 << 20
+NOTER_TOUS = 64 << 20       # octets écrits entre deux mises à l'abri sur le disque
 
 R_ATTENTE, R_RECEPTION, R_TERMINE, R_ERREUR = "attente", "reception", "recu", "erreur"
 
-_INTERDITS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+_INTERDITS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')
 _RESERVES = re.compile(r"^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$)$", re.I)
 
 
@@ -50,6 +52,15 @@ def chemin_sur(brut) -> str | None:
     return brut
 
 
+# Fichiers que l'Explorateur interprète en affichant un dossier, sans clic
+_PIEGES = re.compile(r"(^|/)(desktop\.ini|autorun\.inf|[^/]*\.(lnk|url|scf|pif|library-ms|searchconnector-ms|search-ms|theme))$",
+                     re.I)
+
+
+def est_piege(chemin: str) -> bool:
+    return bool(_PIEGES.search(chemin))
+
+
 @dataclass
 class Reception:
     ident: str
@@ -63,6 +74,13 @@ class Reception:
     detail: str = ""
     chemin_final: str = ""
     faits: set = field(default_factory=set)
+    cle: bytes = b""            # clé du fichier (envoyé par un autre PC)
+    en_vol: dict = field(default_factory=dict)
+    a_noter: list = field(default_factory=list)     # écrits, pas encore à l'abri
+
+    @property
+    def avance(self) -> int:
+        return min(self.taille, self.confirmes + sum(self.en_vol.values()))
 
     @property
     def nb(self) -> int:
@@ -72,17 +90,18 @@ class Reception:
         return min(self.morceau, self.taille - n * self.morceau)
 
 
-class _Arret(Exception):
+class _Arret(Abandon):
     pass
 
 
 class Recepteur:
-    def __init__(self, client, dossier: Path, destination: Path, paralleles: int = 4,
+    def __init__(self, client, dossier: Path, destination: Path, paralleles: int | None = None,
                  rappel=None, actif: bool = True, periode: float = PERIODE):
         self.client = client
         self.dossier = Path(dossier)            # données de l'application
         self.destination = Path(destination)    # où ranger les fichiers reçus
-        self.paralleles = max(1, min(16, paralleles))
+        self.profil = Profil()
+        self.regul = Regulateur(self.profil.plafond, paralleles)
         self.rappel = rappel or (lambda *a, **k: None)
         self.periode = periode
         self.actif = actif
@@ -182,25 +201,45 @@ class Recepteur:
         if autorise != self.autorise:
             self.autorise = autorise
             self.rappel("reception_autorisee", None)
-        morceau = int(rep.get("morceau") or 0)
-        if not autorise or not 0 < morceau <= MORCEAU_MAX:
+        if not autorise:
             return
-        a_faire = self._mettre_a_jour(rep.get("fichiers") or [], morceau)
+        a_faire = self._mettre_a_jour(rep.get("fichiers") or [])
         if a_faire and self.actif:
             self._recuperer(a_faire)
 
-    def _mettre_a_jour(self, fichiers: list, morceau: int) -> list[Reception]:
+    def _decrire(self, ident: str, f: dict) -> Reception:
+        """Un fichier venu d'un autre PC : tout est dans l'enveloppe, que seul ce
+        PC ouvre ; ce que le serveur en dit doit concorder."""
+        taille, morceau = int(f.get("taille", -1)), int(f.get("morceau", 0))
+        if not f.get("enveloppe"):
+            return Reception(ident, str(f.get("chemin", "")), taille, int(f.get("modifie", 0)), morceau)
+        try:
+            d = scelle.ouvrir_enveloppe(self.client.identite.dh, f["enveloppe"])
+            r = Reception(ident, d["chemin"], d["taille"], d["modifie"], d["morceau"], cle=d["cle"])
+            if (r.taille < 0 or r.morceau + scelle.SURCOUT_COLIS != morceau or morceau <= scelle.SURCOUT_COLIS
+                    or r.taille + r.nb * scelle.SURCOUT_COLIS != taille):
+                raise scelle.Altere("tailles")
+            return r
+        except scelle.Altere:
+            return Reception(ident, "?", 0, 0, 1, etat=R_ERREUR, erreur="err.enveloppe")
+
+    def _mettre_a_jour(self, fichiers: list) -> list[Reception]:
         with self.verrou:
             vus = set()
             for f in fichiers:
-                ident, taille = str(f.get("id", "")), int(f.get("taille", -1))
-                if not re.fullmatch(r"[0-9a-f]{32}", ident) or taille < 0 or ident in self._a_confirmer:
+                ident = str(f.get("id", ""))
+                if (not re.fullmatch(r"[0-9a-f]{32}", ident) or int(f.get("taille", -1)) < 0 or ident in self._a_confirmer
+                        or not 0 < int(f.get("morceau", 0)) <= MORCEAU_MAX + scelle.SURCOUT_COLIS):
                     continue
                 vus.add(ident)
                 if ident not in self.receptions:
-                    r = Reception(ident, str(f.get("chemin", "")), taille, int(f.get("modifie", 0)), morceau)
-                    if chemin_sur(r.chemin) is None:
+                    r = self._decrire(ident, f)
+                    if r.etat == R_ERREUR:
+                        pass
+                    elif chemin_sur(r.chemin) is None:
                         r.etat, r.erreur = R_ERREUR, "err.chemin_recu"
+                    elif est_piege(r.chemin):
+                        r.etat, r.erreur = R_ERREUR, "err.raccourci"
                     self.receptions[ident] = r
             # retirés du serveur avant d'avoir été récupérés
             for k in [k for k, r in self.receptions.items() if k not in vus and r.etat != R_TERMINE]:
@@ -216,21 +255,22 @@ class Recepteur:
         reste: dict = {}        # ident → morceaux pas encore écrits
         panne: Exception | None = None
 
-        def recolter(tout: bool) -> None:
+        def recolter(tout: bool, r: Reception | None = None) -> None:
             nonlocal panne
-            while en_vol and (tout or len(en_vol) >= 2 * self.paralleles):
+            while en_vol and (tout or len(en_vol) >= self._simultanes(r)):
                 finis, _ = wait(en_vol, return_when=FIRST_COMPLETED)
                 for futur in finis:
-                    r = en_vol.pop(futur)
+                    x = en_vol.pop(futur)
                     e = futur.exception()
                     if e is None:
-                        reste[r.ident] -= 1
-                        if reste[r.ident] == 0 and r.etat == R_RECEPTION:
-                            e = self._essayer(self._ranger, r)
+                        reste[x.ident] -= 1
+                        if reste[x.ident] == 0 and x.etat == R_RECEPTION:
+                            e = self._essayer(self._ranger, x)
                     if e is not None:
-                        panne = self._ranger_erreur(r, e) or panne
+                        panne = self._ranger_erreur(x, e) or panne
 
-        with ThreadPoolExecutor(self.paralleles, thread_name_prefix="ramier-r") as fils:
+        with ThreadPoolExecutor(self.regul.plafond, thread_name_prefix="ramier-r",
+                                initializer=fil_discret) as fils:
             for r in a_faire:
                 if panne or self._arret.is_set() or not self.actif:
                     break
@@ -246,11 +286,16 @@ class Recepteur:
                         panne = self._ranger_erreur(r, e) or panne
                     continue
                 for n in manquants:
-                    recolter(False)
+                    recolter(False, r)
                     if panne or r.etat != R_RECEPTION or self._arret.is_set() or not self.actif:
                         break
                     en_vol[fils.submit(self._morceau, r, n)] = r
             recolter(True)
+        for r in a_faire:
+            if r.a_noter:                   # interrompu : ce qui est arrivé ne sera pas redemandé
+                self._essayer(self._noter, r)
+        if panne:
+            self.regul.coupure()
         with self.verrou:
             for r in a_faire:
                 if r.etat == R_RECEPTION:   # interrompu : reprendra au prochain passage
@@ -258,6 +303,10 @@ class Recepteur:
         if panne:
             raise panne
         self._verifier_arret()
+
+    def _simultanes(self, r: Reception) -> int:
+        """Autant que la ligne en profite, sans dépasser la mémoire permise."""
+        return max(1, min(self.regul.voulu, self.profil.budget // (2 * r.morceau)))
 
     @staticmethod
     def _essayer(f, *a) -> Exception | None:
@@ -284,6 +333,8 @@ class Recepteur:
                 return None
             if isinstance(e, _DisquePlein):
                 r.erreur = "err.pc_plein"
+            elif isinstance(e, scelle.Altere):
+                r.erreur = "err.enveloppe"
             elif isinstance(e, OSError):
                 r.erreur = "err.ecriture"
             else:
@@ -318,29 +369,52 @@ class Recepteur:
                 f.truncate(r.taille)
             journal.write_text(f"{r.morceau}\n", encoding="ascii")
         with self.verrou:
-            r.faits, r.etat = faits, R_RECEPTION
+            r.faits, r.etat, r.en_vol, r.a_noter = faits, R_RECEPTION, {}, []
             r.confirmes = sum(r.longueur(n) for n in faits)
 
     def _morceau(self, r: Reception, n: int) -> None:
         self._verifier_arret()
         if r.etat != R_RECEPTION:
             raise _Arret
-        for essai in range(3):
-            donnees, annonce = self.client.morceau_boite(r.ident, n)
-            if len(donnees) == r.longueur(n) and hashlib.sha256(donnees).hexdigest() == annonce:
-                break
-        else:
-            raise ErreurReseau("morceau abîmé en route")
-        with open(self._partiel(r.ident), "r+b") as f:
-            f.seek(n * r.morceau)
-            f.write(donnees)
-            f.flush()
-            os.fsync(f.fileno())
+        longueur = r.longueur(n)
+
+        def progres(fait: int) -> None:
+            self._verifier_arret()
+            with self.verrou:
+                nouveaux = min(fait, longueur) - r.en_vol.get(n, 0)
+                r.en_vol[n] = min(fait, longueur)
+            if nouveaux > 0:
+                self.regul.noter(nouveaux)
+        try:
+            donnees = self.client.morceau_boite(r.ident, n, progres)
+            if r.cle:
+                donnees = scelle.dechiffrer_morceau(r.cle, n, r.taille, r.morceau, donnees)
+            if len(donnees) != longueur:
+                raise ErreurReseau("morceau incomplet")
+            with open(self._partiel(r.ident), "r+b") as f:
+                f.seek(n * r.morceau)
+                f.write(donnees)
+            with self.verrou:
+                r.faits.add(n)
+                r.a_noter.append(n)
+                r.confirmes += longueur
+                noter = len(r.a_noter) * r.morceau >= NOTER_TOUS
+        finally:
+            with self.verrou:
+                r.en_vol.pop(n, None)
+        if noter:
+            self._noter(r)
+
+    def _noter(self, r: Reception) -> None:
+        """Met les octets reçus à l'abri sur le disque, PUIS note leurs numéros :
+        après une panne de courant, un morceau noté est vraiment là. Par lots,
+        car forcer l'écriture à chaque morceau ferait ramer un disque dur."""
         with self.verrou:
-            with open(self._partiel(r.ident, ".journal"), "a", encoding="ascii") as f:
-                f.write(f"{n}\n")
-            r.faits.add(n)
-            r.confirmes += len(donnees)
+            lot, r.a_noter = r.a_noter, []
+        with open(self._partiel(r.ident), "r+b") as f:
+            os.fsync(f.fileno())
+        with self.verrou, open(self._partiel(r.ident, ".journal"), "a", encoding="ascii") as f:
+            f.write("".join(f"{n}\n" for n in lot))
 
     def _ranger(self, r: Reception) -> None:
         relatif = chemin_sur(r.chemin)
@@ -352,6 +426,8 @@ class Recepteur:
         if not cible.parent.resolve().is_relative_to(racine):   # lien planté dans le dossier
             raise OSError("chemin refusé")
         part = self._partiel(r.ident)
+        with open(part, "r+b") as f:
+            os.fsync(f.fileno())
         _marquer_internet(part)
         if r.modifie > 0:
             os.utime(part, (r.modifie, r.modifie))

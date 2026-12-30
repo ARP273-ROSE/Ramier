@@ -1,7 +1,7 @@
 """Moteur d'envoi : file de fichiers, morceaux envoyés en parallèle, reprise.
 
-Chaque fichier est coupé en morceaux (16 Mio par défaut, sous la limite de
-100 Mo par requête de Cloudflare). N fils prennent les morceaux dans une file
+Chaque fichier est coupé en morceaux (4 à 64 Mio selon la ligne et le PC, sous
+la limite de 100 Mo par requête de Cloudflare). N fils prennent les morceaux dans une file
 à priorités : les fichiers se terminent dans l'ordre, mais tous les fils
 travaillent toujours, même sur une suite de petits fichiers (plusieurs
 fichiers sont préparés d'avance).
@@ -19,6 +19,7 @@ Robustesse :
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import heapq
 import itertools
@@ -32,17 +33,21 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .protocole import ErreurReseau, ErreurServeur
+from . import scelle
+from .machine import Profil, Regulateur, fil_discret
+from .protocole import Abandon, ErreurReseau, ErreurServeur
 
 MIO = 1 << 20
-MORCEAU_DEFAUT = 16 * MIO
-PARALLELES_DEFAUT = 6
+MORCEAU_DEFAUT = 8 * MIO
+MORCEAUX_MAX = 1 << 21
 
 # états d'une tâche
 ATTENTE, PREPARATION, ENVOI, FINALISATION, TERMINE, ERREUR, ANNULE = (
     "attente", "preparation", "envoi", "finalisation", "termine", "erreur", "annule")
 DEPOSE = "depose"           # envoyé à un autre PC, qui ne l'a pas encore récupéré
 ARRIVES = (TERMINE, DEPOSE)
+# réglages d'affichage de Windows et macOS, sans intérêt ailleurs
+FICHIERS_SYSTEME = {"desktop.ini", "thumbs.db", ".ds_store"}
 ACTIFS = (PREPARATION, ENVOI, FINALISATION)
 
 # rang des travaux d'une même tâche (plus petit = plus urgent)
@@ -71,17 +76,27 @@ class Tache:
     pour: str = ""              # PC destinataire ("" : le dépôt du serveur)
     pour_nom: str = ""
     colis: str = ""
+    pour_cle: str = ""          # clé publique du destinataire
+    cle: bytes = b""            # clé du fichier, tirée au hasard (envoi à un PC)
+    enveloppe: str = ""
+    en_vol: dict = field(default_factory=dict)      # morceau → octets déjà partis
+
+    @property
+    def avance(self) -> int:
+        return min(self.taille, self.confirmes + sum(self.en_vol.values()))
 
     def longueur(self, n: int) -> int:
         return self.taille - n * self.morceau if n == self.nb - 1 else self.morceau
 
 
 class Moteur:
-    def __init__(self, client, dossier: Path, paralleles: int = PARALLELES_DEFAUT,
-                 morceau: int = MORCEAU_DEFAUT, rappel=None):
+    def __init__(self, client, dossier: Path, paralleles: int | None = None,
+                 morceau: int | None = None, rappel=None):
+        """paralleles, morceau : None = réglés tout seuls selon le PC et la ligne."""
         self.client = client
         self.dossier = Path(dossier)
-        self.paralleles = max(1, min(32, paralleles))
+        self.profil = Profil()
+        self.regul = Regulateur(self.profil.plafond, paralleles)
         self.taille_morceau = morceau
         self.rappel = rappel or (lambda *a, **k: None)
         self.taches: list[Tache] = []
@@ -96,7 +111,9 @@ class Moteur:
         self._delai = 0.0
         self.hors_ligne = False
         self.bloque = ""                    # « identite » / « disque_plein » : arrêt jusqu'à action
-        self._debits: deque = deque()       # (instant, octets) pour la vitesse
+        self._debits: deque = deque()       # [instant, octets] pour la vitesse
+        self._debit_par_envoi = 0.0         # mesuré, retenu d'une session à l'autre
+        self._premier = 0                   # tout ce qui précède est fini (listes de milliers de fichiers)
         self._fils: list[threading.Thread] = []
         self._journal_sale = False
         self._dernier_journal = 0.0
@@ -106,8 +123,8 @@ class Moteur:
     # ---------- démarrage / arrêt ----------
 
     def demarrer(self) -> None:
-        for i in range(self.paralleles):
-            f = threading.Thread(target=self._travailleur, name=f"ramier-{i}", daemon=True)
+        for i in range(self.regul.plafond):
+            f = threading.Thread(target=self._travailleur, args=(i,), name=f"ramier-{i}", daemon=True)
             f.start()
             self._fils.append(f)
         with self.verrou:
@@ -143,12 +160,13 @@ class Moteur:
             for t in self.taches:
                 if t.etat == ERREUR and t.erreur in ("err.disque_plein", "err.identite"):
                     t.etat, t.erreur = ATTENTE, ""
+            self._premier = 0
             self._alimenter()
             self._cond.notify_all()
 
     # ---------- ajout de fichiers ----------
 
-    def ajouter(self, chemins, pour: str = "", pour_nom: str = "") -> tuple[int, int]:
+    def ajouter(self, chemins, pour: str = "", pour_nom: str = "", pour_cle: str = "") -> tuple[int, int]:
         """Ajoute fichiers et dossiers (dossier : son nom + son arborescence).
         Rend (nombre de fichiers ajoutés, octets)."""
         nouvelles = []
@@ -159,6 +177,8 @@ class Moteur:
                 for racine, dossiers, fichiers in os.walk(p, followlinks=False):
                     dossiers.sort()
                     for nom in sorted(fichiers):
+                        if nom.lower() in FICHIERS_SYSTEME:
+                            continue
                         f = Path(racine) / nom
                         t = self._tache_pour(f, f.relative_to(base).as_posix())
                         if t:
@@ -172,7 +192,7 @@ class Moteur:
                         if t.etat not in (TERMINE, ANNULE)}
             ajout = [t for t in nouvelles if (t.source, t.taille, t.modifie_ns, pour) not in en_cours]
             for t in ajout:
-                t.pour, t.pour_nom = pour, pour_nom
+                t.pour, t.pour_nom, t.pour_cle = pour, pour_nom, pour_cle
                 t.ordre = next(self._ordre)
                 self.taches.append(t)
             self._journal_sale = True
@@ -190,7 +210,7 @@ class Moteur:
         except OSError:
             return None
         return Tache(source=str(f), dest=dest, taille=st.st_size, modifie_ns=st.st_mtime_ns,
-                     morceau=self.taille_morceau)
+                     morceau=self.taille_morceau or MORCEAU_DEFAUT)
 
     # ---------- actions sur une tâche ----------
 
@@ -215,6 +235,7 @@ class Moteur:
             if t is None or t.etat != ERREUR:
                 return
             t.etat, t.erreur, t.detail = ATTENTE, "", ""
+            self._premier = 0
             self._alimenter()
             self._cond.notify_all()
         self._maj_veille()
@@ -222,6 +243,7 @@ class Moteur:
     def retirer_terminees(self) -> None:
         with self.verrou:
             self.taches = [t for t in self.taches if t.etat not in (TERMINE, ANNULE)]
+            self._premier = 0
             self._journal_sale = True
         self._ecrire_journal()
 
@@ -234,7 +256,7 @@ class Moteur:
     # ---------- état pour l'interface ----------
 
     def vitesse(self) -> float:
-        """Octets par seconde confirmés par le serveur sur les 8 dernières secondes."""
+        """Octets par seconde partis sur les 8 dernières secondes."""
         with self.verrou:
             maintenant = time.monotonic()
             while self._debits and maintenant - self._debits[0][0] > 8:
@@ -248,7 +270,7 @@ class Moteur:
         with self.verrou:
             vivantes = [t for t in self.taches if t.etat not in (ANNULE,)]
             total = sum(t.taille for t in vivantes)
-            fait = sum(t.taille if t.etat in ARRIVES else t.confirmes for t in vivantes)
+            fait = sum(t.taille if t.etat in ARRIVES else t.avance for t in vivantes)
             return {"total": total, "fait": fait,
                     "fichiers": len(vivantes), "termines": sum(t.etat in ARRIVES for t in vivantes),
                     "erreurs": sum(t.etat == ERREUR for t in vivantes),
@@ -265,24 +287,38 @@ class Moteur:
     def _morceaux_en_file(self) -> int:
         return sum(1 for _, _, j in self._file if j[0] in ("envoyer", "hacher"))
 
+    def _en_activite(self) -> bool:
+        with self.verrou:
+            return any(t.etat in ACTIFS or t.etat == ATTENTE for t in self.taches[self._premier:])
+
     def _alimenter(self) -> None:
         """Prépare d'avance assez de fichiers pour occuper tous les fils."""
         if self.bloque or not self._marche:
             return
-        actives = sum(t.etat in ACTIFS for t in self.taches)
-        for t in self.taches:
-            if self._morceaux_en_file() >= 2 * self.paralleles or actives >= 4 * self.paralleles:
+        finis = (*ARRIVES, ANNULE, ERREUR)
+        while self._premier < len(self.taches) and self.taches[self._premier].etat in finis:
+            self._premier += 1
+        plafond = self.regul.plafond
+        if len(self._file) >= 2 * plafond and self._morceaux_en_file() >= 2 * plafond:
+            return
+        actives = 0
+        for i in range(self._premier, len(self.taches)):
+            t = self.taches[i]
+            if actives >= 4 * plafond:
                 break
-            if t.etat == ATTENTE:
+            if t.etat in ACTIFS:
+                actives += 1
+            elif t.etat == ATTENTE:
                 t.etat = PREPARATION
                 actives += 1
                 self._pousser(t, "preparer")
 
-    def _travailleur(self) -> None:
+    def _travailleur(self, rang: int = 0) -> None:
+        fil_discret()
         while True:
             with self.verrou:
                 while not self._arret and (not self._file or not self._marche or self.bloque
-                                           or time.monotonic() < self._attente_reseau):
+                                           or rang >= self.regul.voulu or time.monotonic() < self._attente_reseau):
                     attente = self._attente_reseau - time.monotonic()
                     self._cond.wait(timeout=min(1.0, attente) if attente > 0 else 1.0)
                 if self._arret:
@@ -294,6 +330,8 @@ class Moteur:
             try:
                 getattr(self, "_" + nature)(t, n, extra)
                 self._succes_reseau()
+            except Abandon:
+                pass
             except ErreurReseau as e:
                 self._echec_reseau(travail, str(e))
             except ErreurServeur as e:
@@ -308,6 +346,9 @@ class Moteur:
                     reporting.signaler_plantage(traceback.format_exc())
                 except Exception:
                     pass
+            if nature == "envoyer":
+                with self.verrou:
+                    t.en_vol.pop(n, None)
             self._ecrire_journal()
 
     # ---------- travaux ----------
@@ -317,9 +358,20 @@ class Moteur:
         if st.st_size != t.taille or st.st_mtime_ns != t.modifie_ns:
             # modifié depuis l'ajout : on repart sur la version actuelle
             with self.verrou:
-                t.taille, t.modifie_ns, t.envoi = st.st_size, st.st_mtime_ns, None
-        rep = self.client.creer(t.dest, t.taille, t.morceau, t.modifie_ns // 1_000_000_000,
-                                *([t.pour] if t.pour else []))
+                t.taille, t.modifie_ns, t.envoi, t.cle = st.st_size, st.st_mtime_ns, None, b""
+        if t.envoi is None and not t.cle:
+            t.morceau = self.taille_morceau or self.profil.morceau(
+                t.taille, self._debit_par_envoi, t.taille // MORCEAUX_MAX)
+        modifie = t.modifie_ns // 1_000_000_000
+        if t.pour:
+            if not self._preparer_enveloppe(t, modifie):
+                return
+            nb = (t.taille + t.morceau - 1) // t.morceau
+            rep = self.client.creer(t.dest, t.taille + nb * scelle.SURCOUT_COLIS, t.morceau + scelle.SURCOUT_COLIS,
+                                    modifie, t.pour, t.enveloppe)
+            rep["taille_morceau"] -= scelle.SURCOUT_COLIS
+        else:
+            rep = self.client.creer(t.dest, t.taille, t.morceau, modifie)
         recus = _bits(rep["recus"], rep["nb_morceaux"])
         with self.verrou:
             if t.etat == ANNULE:
@@ -346,6 +398,27 @@ class Moteur:
             self._journal_sale = True
             self._alimenter()
 
+    def _preparer_enveloppe(self, t: Tache, modifie: int) -> bool:
+        """Clé du fichier et enveloppe pour le destinataire, faites une seule fois
+        (gardées au journal : c'est ce qui permet de reprendre l'envoi)."""
+        from .reception import chemin_sur, est_piege
+        if chemin_sur(t.dest) is None or est_piege(t.dest):    # le serveur, lui, ne voit pas le nom
+            self._echec_tache(t, "err.chemin_recu" if chemin_sur(t.dest) is None else "err.raccourci", t.dest)
+            return False
+        if not t.cle:
+            cle = scelle.nouvelle_cle_fichier()
+            try:
+                enveloppe = scelle.fermer_enveloppe(base64.b64decode(t.pour_cle), {
+                    "chemin": t.dest, "taille": t.taille, "morceau": t.morceau, "modifie": modifie,
+                    "cle": scelle.b64(cle)})
+            except (scelle.Altere, ValueError):
+                self._echec_tache(t, "err.destinataire", "clé")
+                return False
+            with self.verrou:
+                t.cle, t.enveloppe = cle, enveloppe
+                self._journal_sale = True
+        return True
+
     def _lire(self, t: Tache, n: int) -> bytes:
         longueur = t.longueur(n)
         with open(t.source, "rb", buffering=0) as f:
@@ -359,22 +432,54 @@ class Moteur:
                 reste -= len(b)
         return morceaux[0] if len(morceaux) == 1 else b"".join(morceaux)
 
+    def _a_envoyer(self, t: Tache, n: int) -> tuple[bytes, str]:
+        """(octets à envoyer, leur SHA-256) : chiffrés s'ils vont à un autre PC."""
+        donnees = self._lire(t, n)
+        h = hashlib.sha256(donnees)
+        if t.pour:
+            donnees = scelle.chiffrer_morceau(t.cle, n, t.taille, t.morceau, donnees, h.digest())
+            h = hashlib.sha256(donnees)
+        return donnees, h.hexdigest()
+
+    def _suivre(self, t: Tache, n: int):
+        """Fonction appelée au fil des octets partis ; arrête le transfert si
+        l'envoi est annulé ou Ramier fermé."""
+        longueur = t.longueur(n)
+
+        def progres(fait: int) -> None:
+            fait = min(fait, longueur)
+            with self.verrou:
+                if self._arret or t.etat == ANNULE:
+                    raise Abandon
+                nouveaux = fait - t.en_vol.get(n, 0)
+                t.en_vol[n] = fait
+                if nouveaux <= 0:           # le morceau est reparti du début
+                    return
+                maintenant = time.monotonic()
+                if self._debits and maintenant - self._debits[-1][0] < 0.2:
+                    self._debits[-1][1] += nouveaux
+                else:
+                    self._debits.append([maintenant, nouveaux])
+                avant = self.regul.voulu
+                self.regul.noter(nouveaux, maintenant)
+                if self.regul.voulu != avant:
+                    self._debit_par_envoi = self.regul.debit / max(1, avant)
+                    self._cond.notify_all()
+        return progres
+
     def _hacher(self, t: Tache, n: int, extra) -> None:
-        h = hashlib.sha256(self._lire(t, n)).hexdigest()
-        self._morceau_fait(t, n, h, compte=False)
+        self._morceau_fait(t, n, self._a_envoyer(t, n)[1], compte=False)
 
     def _envoyer(self, t: Tache, n: int, extra) -> None:
-        donnees = self._lire(t, n)
-        h = hashlib.sha256(donnees).hexdigest()
+        donnees, h = self._a_envoyer(t, n)
         if t.etat == ANNULE or t.envoi is None:
             return
-        self.client.morceau(t.envoi, n, donnees, h)
-        with self.verrou:
-            self._debits.append((time.monotonic(), len(donnees)))
+        self.client.morceau(t.envoi, n, donnees, h, self._suivre(t, n))
         self._morceau_fait(t, n, h, compte=True)
 
     def _morceau_fait(self, t: Tache, n: int, h: str, compte: bool) -> None:
         with self.verrou:
+            t.en_vol.pop(n, None)
             if t.etat != ENVOI or t.empreintes[n] is not None:
                 return
             t.empreintes[n] = h
@@ -459,7 +564,7 @@ class Moteur:
                 t.taille, t.modifie_ns = st.st_size, st.st_mtime_ns
             except OSError:
                 pass
-            t.envoi, t.empreintes, t.confirmes = None, [], 0
+            t.envoi, t.empreintes, t.confirmes, t.cle = None, [], 0, b""
             t.etat = PREPARATION
         # l'ancien envoi est effacé AVANT de préparer le nouveau, sinon le
         # serveur pourrait le proposer en reprise avec des morceaux périmés
@@ -488,6 +593,7 @@ class Moteur:
             self._delai = min(60.0, max(2.0, self._delai * 2))
             self._attente_reseau = time.monotonic() + self._delai
             premier = not self.hors_ligne
+            self.regul.coupure()
             self.hors_ligne = True
             self._remettre(travail)
         if premier:
@@ -505,6 +611,9 @@ class Moteur:
         nature, t, n, extra = travail
         if e.passagere:
             self._echec_reseau(travail, str(e))
+            return
+        if e.statut == 422 and e.motif == "morceau_different" and t.etat == ENVOI:
+            self._recommencer(t, "contenu différent")
             return
         if e.statut == 403 and e.motif == "destinataire":
             self._echec_tache(t, "err.destinataire", str(e))
@@ -531,7 +640,8 @@ class Moteur:
             return
         if nature == "annuler":
             return
-        cle = {"chemin": "err.chemin", "taille": "err.taille", "trop_de_morceaux": "err.taille"}.get(e.motif, "err.serveur")
+        cle = {"chemin": "err.chemin", "taille": "err.taille", "trop_de_morceaux": "err.taille",
+               "raccourci": "err.raccourci"}.get(e.motif, "err.serveur")
         self._echec_tache(t, cle, str(e))
 
     def _echec_tache(self, t: Tache, cle: str, detail: str) -> None:
@@ -556,19 +666,19 @@ class Moteur:
         with self.verrou:
             if not self._journal_sale and not force:
                 return
-            if not force and time.monotonic() - self._dernier_journal < 2.0:
+            if not force and time.monotonic() - self._dernier_journal < max(2.0, len(self.taches) / 1000):
                 return
             self._journal_sale = False
             self._dernier_journal = time.monotonic()
             d = [{"source": t.source, "dest": t.dest, "taille": t.taille, "modifie_ns": t.modifie_ns,
                   "envoi": t.envoi, "morceau": t.morceau, "etat": t.etat if t.etat in (ERREUR, DEPOSE) else ATTENTE,
                   "erreur": t.erreur, "detail": t.detail, "pour": t.pour, "pour_nom": t.pour_nom,
-                  "colis": t.colis}
+                  "colis": t.colis, "pour_cle": t.pour_cle, "cle": scelle.b64(t.cle), "enveloppe": t.enveloppe}
                  for t in self.taches if t.etat not in (TERMINE, ANNULE)]
         tmp = self._chemin_journal().with_suffix(".tmp")
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"version": 1, "taches": d}, f, ensure_ascii=False)
+                json.dump({"version": 1, "debit": self._debit_par_envoi, "taches": d}, f, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self._chemin_journal())
@@ -580,14 +690,20 @@ class Moteur:
             d = json.loads(self._chemin_journal().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
+        try:
+            self._debit_par_envoi = float(d.get("debit") or 0)
+        except (TypeError, ValueError):
+            pass
         for x in d.get("taches", []):
             try:
                 t = Tache(source=x["source"], dest=x["dest"], taille=int(x["taille"]),
-                          modifie_ns=int(x["modifie_ns"]), morceau=int(x.get("morceau") or self.taille_morceau))
+                          modifie_ns=int(x["modifie_ns"]), morceau=int(x.get("morceau") or MORCEAU_DEFAUT))
             except (KeyError, TypeError, ValueError):
                 continue
             t.envoi = x.get("envoi")
             t.pour, t.pour_nom, t.colis = x.get("pour", ""), x.get("pour_nom", ""), x.get("colis", "")
+            t.pour_cle, t.enveloppe = x.get("pour_cle", ""), x.get("enveloppe", "")
+            t.cle = base64.b64decode(x.get("cle") or "")
             t.ordre = next(self._ordre)
             if x.get("etat") == DEPOSE and t.colis:
                 t.etat = DEPOSE
@@ -603,15 +719,13 @@ class Moteur:
             pass
 
     def _maj_veille(self) -> None:
-        b = self.bilan()
-        if b["actif"] and not b["pause"] and not b["bloque"]:
+        if self._marche and not self.bloque and self._en_activite():
             self._veille.empecher()
         else:
             self._veille.liberer()
 
 
 def _bits(b64: str, nb: int) -> list[bool]:
-    import base64
     brut = base64.b64decode(b64) if b64 else b""
     return [bool(brut[i // 8] >> (i % 8) & 1) if i // 8 < len(brut) else False for i in range(nb)]
 

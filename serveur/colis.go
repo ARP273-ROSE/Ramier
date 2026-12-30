@@ -5,10 +5,14 @@ package main
 // destinataire par les mêmes requêtes que la boîte d'envoi, puis effacé du
 // serveur dès que le destinataire en a accusé réception.
 //
+// Le contenu est chiffré par l'expéditeur pour le seul destinataire : le
+// serveur garde des octets qu'il ne peut pas lire, sans même le nom du fichier.
+//
 // Le colis porte l'identifiant de l'envoi qui l'a apporté : reprendre une
 // finalisation interrompue par une coupure retombe sur le même colis.
 
 import (
+	"encoding/base64"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -21,9 +25,9 @@ type Colis struct {
 	ID      string    `json:"id"`
 	De      string    `json:"de"`
 	Pour    string    `json:"pour"`
-	Chemin  string    `json:"chemin"`
-	Taille  int64     `json:"taille"`
-	Modifie int64     `json:"modifie"`
+	Taille  int64     `json:"taille"` // chiffré compris
+	Morceau int64     `json:"morceau"`
+	Env     string    `json:"enveloppe"`
 	Cree    time.Time `json:"cree"`
 	Recu    time.Time `json:"recu"` // zéro : pas encore récupéré
 }
@@ -67,8 +71,19 @@ func (s *Serveur) destinataires(app *Appareil) []map[string]string {
 	s.etat.mu.Lock()
 	defer s.etat.mu.Unlock()
 	for id, a := range s.etat.app {
-		if id != app.ID && s.etat.peutRecevoir(id) {
-			l = append(l, map[string]string{"id": id, "nom": a.nomPublic()})
+		if id != app.ID && len(a.Dh) == 32 && s.etat.peutRecevoir(id) {
+			l = append(l, map[string]string{"id": id, "nom": a.nomPublic(),
+				"cle": base64.StdEncoding.EncodeToString(a.Dh)})
+		}
+	}
+	// deux invitations au même libellé : le nom du poste les départage
+	vus := map[string]int{}
+	for _, d := range l {
+		vus[d["nom"]]++
+	}
+	for _, d := range l {
+		if vus[d["nom"]] > 1 {
+			d["nom"] += " (" + s.etat.app[d["id"]].Nom + ", " + d["id"][:4] + ")"
 		}
 	}
 	sort.Slice(l, func(i, j int) bool { return l[i]["nom"]+l[i]["id"] < l[j]["nom"]+l[j]["id"] })
@@ -77,9 +92,14 @@ func (s *Serveur) destinataires(app *Appareil) []map[string]string {
 
 // terminerColis : dernière étape d'un envoi destiné à un appareil (finMu tenu).
 func (s *Serveur) terminerColis(w http.ResponseWriter, app *Appareil, e *Envoi) {
-	c := &Colis{ID: e.ID, De: app.ID, Pour: e.Pour, Chemin: e.Chemin, Taille: e.Taille, Modifie: e.Modifie,
+	c := &Colis{ID: e.ID, De: app.ID, Pour: e.Pour, Taille: e.Taille, Morceau: e.TailleMorc, Env: e.Enveloppe,
 		Cree: time.Now().UTC()}
 	s.etat.mu.Lock()
+	if !s.etat.peutRecevoir(e.Pour) { // droit retiré pendant l'envoi
+		s.etat.mu.Unlock()
+		erreur(w, 403, "destinataire")
+		return
+	}
 	s.etat.colis[c.ID] = c
 	err := s.etat.sauverColis()
 	s.etat.mu.Unlock()
@@ -101,8 +121,8 @@ func (s *Serveur) terminerColis(w http.ResponseWriter, app *Appareil, e *Envoi) 
 	s.etat.mu.Lock()
 	s.etat.SupprimerEnvoi(e.ID)
 	s.etat.mu.Unlock()
-	s.journal.Printf("COLIS %s (%d octets) de %s pour %s", c.Chemin, c.Taille, app.Nom, c.Pour)
-	repondre(w, 200, map[string]any{"ok": true, "chemin": c.Chemin, "colis": c.ID})
+	s.journal.Printf("COLIS %s (%d octets) de %s pour %s", c.ID, c.Taille, app.Nom, c.Pour)
+	repondre(w, 200, map[string]any{"ok": true, "colis": c.ID})
 }
 
 // listerColis : ce que l'appareil a expédié, et ce qui a été récupéré.
@@ -119,7 +139,7 @@ func (s *Serveur) listerColis(w http.ResponseWriter, r *http.Request) {
 			if !c.Recu.IsZero() {
 				recu = c.Recu.Unix()
 			}
-			l = append(l, map[string]any{"id": c.ID, "chemin": c.Chemin, "pour": c.Pour, "recu": recu})
+			l = append(l, map[string]any{"id": c.ID, "pour": c.Pour, "recu": recu})
 		}
 	}
 	s.etat.mu.Unlock()
@@ -147,7 +167,7 @@ func (s *Serveur) annulerColis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.depot.Remove(c.fichier())
-	s.journal.Printf("colis %s repris par %s (%s)", c.ID, app.Nom, c.Chemin)
+	s.journal.Printf("colis %s repris par %s", c.ID, app.Nom)
 	repondre(w, 200, map[string]any{"ok": true})
 }
 
@@ -170,8 +190,14 @@ func (s *Serveur) accuserColis(w http.ResponseWriter, app *Appareil, c *Colis) {
 		return
 	}
 	s.depot.Remove(c.fichier())
-	s.journal.Printf("RÉCUPÉRÉ %s (%d octets) par %s, colis effacé du serveur", c.Chemin, c.Taille, app.Nom)
-	s.noterAccuse(fichierBoite{Chemin: c.Chemin, Taille: c.Taille}, app)
+	s.journal.Printf("RÉCUPÉRÉ %s (%d octets) par %s, colis effacé du serveur", c.ID, c.Taille, app.Nom)
+	s.etat.mu.Lock()
+	de := "?"
+	if a := s.etat.app[c.De]; a != nil {
+		de = a.nomPublic()
+	}
+	s.etat.mu.Unlock()
+	s.noterAccuse(fichierBoite{Chemin: "(fichier chiffré envoyé par " + de + ")", Taille: c.Taille}, app)
 	repondre(w, 200, map[string]any{"ok": true})
 }
 

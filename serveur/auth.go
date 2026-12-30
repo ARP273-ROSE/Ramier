@@ -139,14 +139,16 @@ func (s *Serveur) deConfiance(ip netip.Addr) bool {
 // comparée ensuite aux octets reçus).
 func (s *Serveur) authentifier(w http.ResponseWriter, r *http.Request, contenu string) (*Appareil, bool) {
 	ip := s.ipClient(r)
-	if s.echecsSignature.Bloque(ip) {
-		erreur(w, http.StatusTooManyRequests, "trop_de_tentatives")
-		return nil, false
-	}
+	// Une adresse bloquée ne bloque que les MAUVAISES signatures : un voisin
+	// derrière la même box ne peut pas couper l'accès d'un poste en règle.
 	refus := func(code string) (*Appareil, bool) {
+		if s.echecsSignature.Bloque(ip) { // sans écrire : le journal ne se noie pas
+			erreur(w, http.StatusTooManyRequests, "trop_de_tentatives")
+			return nil, false
+		}
 		s.echecsSignature.Compter(ip)
 		w.Header().Set("X-Ramier-Heure", strconv.FormatInt(time.Now().Unix(), 10))
-		s.journal.Printf("refus %s %s %s : %s", ip, r.Method, r.URL.Path, code)
+		s.journal.Printf("refus %s %s %q : %s", ip, r.Method, r.URL.Path, code)
 		erreur(w, http.StatusUnauthorized, code)
 		return nil, false
 	}
@@ -170,6 +172,11 @@ func (s *Serveur) authentifier(w http.ResponseWriter, r *http.Request, contenu s
 	if d := time.Since(time.Unix(t, 0)); d > fenetreHorloge || d < -fenetreHorloge {
 		return refus("horloge")
 	}
+	// les nonces ne survivent pas à un redémarrage : ce qui a été signé avant
+	// est refusé (le client recale son horloge et signe de nouveau)
+	if t < s.demarre {
+		return refus("horloge")
+	}
 	sig, err := base64.StdEncoding.DecodeString(sigTxt)
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return refus("signature")
@@ -180,6 +187,9 @@ func (s *Serveur) authentifier(w http.ResponseWriter, r *http.Request, contenu s
 	}
 	if !ed25519.Verify(cle, messageASigner(r.Method, r.URL.RequestURI(), horo, nonce, contenu), sig) {
 		return refus("signature")
+	}
+	if p, ok := w.(*pli); ok && p.ses.app != app.ID {
+		return refus("session")
 	}
 	if !s.nonces.premierUsage(id + ":" + nonce) {
 		return refus("rejeu")

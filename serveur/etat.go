@@ -22,20 +22,24 @@ type Appareil struct {
 	ID         string    `json:"id"`
 	Nom        string    `json:"nom"`
 	Cle        []byte    `json:"cle"` // clé publique Ed25519 (32 octets)
+	Dh         []byte    `json:"dh"`  // clé publique X25519 : fichiers chiffrés pour lui seul
 	Cree       time.Time `json:"cree"`
 	VuLe       time.Time `json:"vu_le"`
 	Revoque    bool      `json:"revoque"`
 	Invitation string    `json:"invitation"` // libellé de l'invitation utilisée
-	Reception  bool      `json:"reception"`  // peut récupérer les fichiers de la boîte d'envoi
+	Reception  bool      `json:"reception"`  // peut recevoir ce que d\'autres appareils lui envoient
+	Boite      bool      `json:"boite"`      // reçoit en plus les fichiers du dossier « boîte d\'envoi »
 	Expedition bool      `json:"expedition"` // peut envoyer un fichier à un autre appareil
 }
 
 type Invitation struct {
-	Empreinte string    `json:"empreinte"` // sha256 du code, jamais le code en clair
-	Libelle   string    `json:"libelle"`
-	Expire    time.Time `json:"expire"`
-	Utilisee  bool      `json:"utilisee"`
-	Reception bool      `json:"reception"`
+	Empreinte  string    `json:"empreinte"` // sha256 du code, jamais le code en clair
+	Libelle    string    `json:"libelle"`
+	Expire     time.Time `json:"expire"`
+	Utilisee   bool      `json:"utilisee"`
+	Reception  bool      `json:"reception"`
+	Boite      bool      `json:"boite"`
+	Expedition bool      `json:"expedition"`
 }
 
 type Envoi struct {
@@ -47,6 +51,7 @@ type Envoi struct {
 	NbMorceaux int       `json:"nb_morceaux"`
 	Empreintes []string  `json:"empreintes"` // sha256 hex de chaque morceau reçu ("" = manquant)
 	Pour       string    `json:"pour"`       // appareil destinataire, "" = le dépôt
+	Enveloppe  string    `json:"enveloppe"`  // nom, taille, clé du fichier : lisibles du seul destinataire
 	Modifie    int64     `json:"modifie"`    // date de modification d'origine (unix), 0 = inconnue
 	Cree       time.Time `json:"cree"`
 	Maj        time.Time `json:"maj"`
@@ -212,6 +217,7 @@ type envoiDisque struct {
 	Modifie    int64     `json:"modifie"`
 	Cree       time.Time `json:"cree"`
 	Pour       string    `json:"pour,omitempty"`
+	Enveloppe  string    `json:"enveloppe,omitempty"`
 }
 
 func (e *Etat) cheminEnvoi(id, ext string) string {
@@ -219,7 +225,7 @@ func (e *Etat) cheminEnvoi(id, ext string) string {
 }
 
 func (e *Etat) CreerEnvoi(env *Envoi) error {
-	d := envoiDisque{env.ID, env.Appareil, env.Chemin, env.Taille, env.TailleMorc, env.NbMorceaux, env.Modifie, env.Cree, env.Pour}
+	d := envoiDisque{env.ID, env.Appareil, env.Chemin, env.Taille, env.TailleMorc, env.NbMorceaux, env.Modifie, env.Cree, env.Pour, env.Enveloppe}
 	if err := ecrireAtomique(e.cheminEnvoi(env.ID, ".json"), d); err != nil {
 		return err
 	}
@@ -257,7 +263,7 @@ func (e *Etat) chargerEnvoi(id string) (*Envoi, error) {
 		return nil, fmt.Errorf("description invalide")
 	}
 	env := &Envoi{ID: d.ID, Appareil: d.Appareil, Chemin: d.Chemin, Taille: d.Taille, TailleMorc: d.TailleMorc,
-		NbMorceaux: d.NbMorceaux, Empreintes: make([]string, d.NbMorceaux), Pour: d.Pour, Modifie: d.Modifie, Cree: d.Cree, Maj: d.Cree}
+		NbMorceaux: d.NbMorceaux, Empreintes: make([]string, d.NbMorceaux), Pour: d.Pour, Enveloppe: d.Enveloppe, Modifie: d.Modifie, Cree: d.Cree, Maj: d.Cree}
 	if st, err := os.Stat(e.cheminEnvoi(id, ".journal")); err == nil {
 		env.Maj = st.ModTime().UTC()
 	}

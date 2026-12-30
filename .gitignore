@@ -21,6 +21,7 @@ installer_out/
 identite.json
 journal.json
 recus.json
+destinataires.json
 historique.log
 ramier-erreur.log
 __pycache__/

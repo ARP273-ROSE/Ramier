@@ -16,6 +16,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 FICHIER = "identite.json"
 
@@ -62,6 +63,8 @@ class Identite:
     serveur: str          # https://hote (sans / final)
     appareil: str
     cle: Ed25519PrivateKey
+    dh: X25519PrivateKey  # ouvre ce qui est chiffré pour ce PC
+    cle_serveur: bytes    # vérifiée à l'invitation
 
     def signer(self, message: bytes) -> str:
         return base64.b64encode(self.cle.sign(message)).decode()
@@ -81,7 +84,9 @@ def _graine(cle: Ed25519PrivateKey) -> bytes:
 def enregistrer(dossier: Path, ident: Identite) -> None:
     chemin = Path(dossier) / FICHIER
     tmp = chemin.with_suffix(".tmp")
-    donnees = {"serveur": ident.serveur, "appareil": ident.appareil, "cle": _proteger(_graine(ident.cle))}
+    donnees = {"serveur": ident.serveur, "appareil": ident.appareil, "cle": _proteger(_graine(ident.cle)),
+               "dh": _proteger(ident.dh.private_bytes_raw()),
+               "cle_serveur": base64.b64encode(ident.cle_serveur).decode()}
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(donnees, f)
@@ -95,9 +100,20 @@ def charger(dossier: Path) -> Identite | None:
     try:
         d = json.loads(chemin.read_text(encoding="utf-8"))
         cle = Ed25519PrivateKey.from_private_bytes(_deproteger(d["cle"]))
-        return Identite(d["serveur"], d["appareil"], cle)
-    except (OSError, ValueError, KeyError):
+        # une identité d'avant la 1.3 n'a pas ces clés : nouvelle invitation nécessaire
+        return Identite(d["serveur"], d["appareil"], cle, X25519PrivateKey.from_private_bytes(_deproteger(d["dh"])),
+                        base64.b64decode(d["cle_serveur"]))
+    except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def appairer(base: str, code: str, nom: str) -> Identite:
+    """Utilise l'invitation : crée les clés de ce PC et les fait connaître au serveur."""
+    from .protocole import Client
+    cle, pub = nouvelle_cle()
+    dh = X25519PrivateKey.generate()
+    appareil, cle_serveur = Client(base, delai=30).appairer(code, nom, pub, dh.public_key().public_bytes_raw())
+    return Identite(base, appareil, cle, dh, cle_serveur)
 
 
 def oublier(dossier: Path) -> None:
@@ -108,7 +124,7 @@ def oublier(dossier: Path) -> None:
 
 
 def lire_invitation(texte: str) -> tuple[str, str] | None:
-    """« https://hote/#CODE » → (https://hote, CODE). Refuse tout ce qui n'est
+    """« https://hote/#CODE.EMPREINTE » → (https://hote, CODE.EMPREINTE). Refuse tout ce qui n'est
     pas https (sauf http://127.0.0.1 / localhost, pour les essais)."""
     from urllib.parse import urlsplit
     texte = texte.strip()
@@ -120,8 +136,9 @@ def lire_invitation(texte: str) -> tuple[str, str] | None:
     if not u.hostname or u.username or u.password or (u.scheme != "https" and not (u.scheme == "http" and local)):
         return None
     code = code.strip().upper()
+    code, _, empreinte = code.partition(".")
     propre = code.replace("-", "").replace(" ", "")
-    if len(propre) != 25 or not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" for c in propre):
+    if len(propre) != 25 or len(empreinte) != 26 or not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" for c in propre + empreinte):
         return None
     base = f"{u.scheme}://{u.netloc}" + u.path.rstrip("/")
-    return base, code
+    return base, f"{code}.{empreinte}"

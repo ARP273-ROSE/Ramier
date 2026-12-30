@@ -14,7 +14,7 @@ import (
 // deposer envoie data pour l'appareil `pour` ; rend l'id et le statut de création
 func (b *banc) deposer(chemin string, data []byte, pour string) (string, int) {
 	corps, _ := json.Marshal(map[string]any{"chemin": chemin, "taille": len(data), "taille_morceau": mo,
-		"modifie": 1700000000, "pour": pour})
+		"pour": pour, "enveloppe": "c2NlbGxl"})
 	r := b.requete("POST", "/v1/envois", corps, "")
 	v := lire(r)
 	if r.StatusCode != 201 {
@@ -44,8 +44,8 @@ func TestColis(t *testing.T) {
 	tiers, tiersCle := b.id, b.priv
 	b.appairer()
 	moi, moiCle := b.id, b.priv
-	b.s.autoriserReception(cyr, true)
-	b.s.autoriserReception(tiers, true)
+	b.s.autoriser(cyr, "reception", true)
+	b.s.autoriser(tiers, "reception", true)
 	data := make([]byte, 9*mo+77)
 	rand.Read(data)
 
@@ -56,7 +56,7 @@ func TestColis(t *testing.T) {
 	if _, st := b.deposer("x.bin", data, cyr); st != 403 {
 		t.Fatalf("expédition sans droit : %d", st)
 	}
-	b.s.autoriserExpedition(moi, true)
+	b.s.autoriser(moi, "expedition", true)
 	if l := lire(b.requete("GET", "/v1/moi", nil, ""))["destinataires"].([]any); len(l) != 2 {
 		t.Fatalf("destinataires : %v", l)
 	}
@@ -85,11 +85,11 @@ func TestColis(t *testing.T) {
 	b.redemarrer()
 	b.s.menage()
 	b.id, b.priv = cyr, cyrCle
-	if m := b.boite(); m["Photos/film.bin"] != id {
+	if m := b.boite(); m[""] != id {
 		t.Fatalf("boîte du destinataire : %v", m)
 	}
 	var recu []byte
-	for n := range 2 {
+	for n := range 10 {
 		c, _ := io.ReadAll(b.requete("GET", fmt.Sprintf("/v1/boite/%s/%d", id, n), nil, "").Body)
 		recu = append(recu, c...)
 	}
@@ -125,11 +125,11 @@ func TestFinInterrompue(t *testing.T) {
 	b := nouveauBanc(t)
 	b.appairer()
 	cyr := b.id
-	b.s.autoriserReception(cyr, true)
+	b.s.autoriser(cyr, "reception", true)
 	b.appairer()
-	b.s.autoriserExpedition(b.id, true)
+	b.s.autoriser(b.id, "expedition", true)
 	data := []byte("bonjour")
-	corps, _ := json.Marshal(map[string]any{"chemin": "a", "taille": 7, "taille_morceau": mo, "pour": cyr})
+	corps, _ := json.Marshal(map[string]any{"chemin": "a", "taille": 7, "taille_morceau": mo, "pour": cyr, "enveloppe": "c2NlbGxl"})
 	id := lire(b.requete("POST", "/v1/envois", corps, ""))["id"].(string)
 	b.requete("PUT", "/v1/envois/"+id+"/0", data, hexsha(data))
 	p := filepath.Join(b.depot, dossierEnCours, id)

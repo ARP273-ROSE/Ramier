@@ -59,7 +59,7 @@ class FauxServeur:
         return {"id": e["id"], "nb_morceaux": e["nb"], "taille_morceau": e["morceau"],
                 "recus": base64.b64encode(bytes(bits)).decode()}
 
-    def morceau(self, ident, n, donnees, empreinte):
+    def morceau(self, ident, n, donnees, empreinte, progres=None):
         with self.verrou:
             self.en_vol += 1
             self.max_en_vol = max(self.max_en_vol, self.en_vol)
@@ -73,6 +73,9 @@ class FauxServeur:
             assert hashlib.sha256(donnees).hexdigest() == empreinte
             e["data"][n * e["morceau"]: n * e["morceau"] + len(donnees)] = donnees
             e["h"][n] = empreinte
+            if progres:
+                progres(len(donnees) // 2)
+                progres(len(donnees))
             return {"ok": True}
         finally:
             with self.verrou:
@@ -210,3 +213,71 @@ def test_meme_fichier_pas_deux_fois(tmp_path):
     (tmp_path / "a").write_bytes(b"1")
     assert m.ajouter([tmp_path / "a"])[0] == 1
     assert m.ajouter([tmp_path / "a"])[0] == 0
+
+
+def test_progression_et_abandon(tmp_path):
+    """L'avance suit les octets partis, pas les morceaux finis ; annuler arrête net."""
+    srv, vus = FauxServeur(), []
+    (tmp_path / "a.bin").write_bytes(os.urandom(100 * KIO))
+    m = Moteur(srv, tmp_path, paralleles=1, morceau=100 * KIO)
+    vrai = srv.morceau
+
+    def lent(ident, n, donnees, h, progres):
+        for i in range(1, 11):
+            progres(len(donnees) * i // 10)
+            vus.append(m.bilan()["fait"])
+            if len(vus) == 15:
+                m.annuler(m.taches[0].ident)
+            if len(vus) == 5:
+                raise ErreurReseau("coupure")
+        return vrai(ident, n, donnees, h)
+    srv.morceau = lent
+
+    def remettre(travail, detail):
+        with m.verrou:
+            m._remettre(travail)
+    m._echec_reseau = remettre
+    m.demarrer()
+    m.ajouter([tmp_path / "a.bin"])
+    finir_annule = time.monotonic() + 10
+    while m.taches[0].etat != ANNULE and time.monotonic() < finir_annule:
+        time.sleep(0.01)
+    m.arreter()
+    pas = [b - a for a, b in zip(vus, vus[1:5])]
+    assert pas == [10 * KIO] * 4 and vus[5] == 10 * KIO      # reparti du début après la coupure
+    assert len(vus) == 15 and not srv.recus and not m.taches[0].en_vol
+
+
+def test_milliers_de_fichiers(tmp_path):
+    (tmp_path / "src").mkdir()
+    for i in range(4000):
+        (tmp_path / "src" / f"{i}").write_bytes(b"x")
+    m = Moteur(FauxServeur(), tmp_path)
+    m.demarrer()
+    t = time.monotonic()
+    assert m.ajouter([tmp_path / "src"])[0] == 4000
+    b = finir(m)
+    m.arreter()
+    assert b["termines"] == 4000 and time.monotonic() - t < 30
+
+
+def test_reglage_automatique():
+    from ramier.machine import MIO, Profil, Regulateur
+
+    def converger(debit, plafond=16, duree=120):
+        r, t = Regulateur(plafond), 0.0
+        while t < duree:
+            t += 0.25
+            r.noter(int(debit(r.voulu) / 4), t)
+        return r
+    # la ligne plafonne à 6 transferts : on s'y tient (à une sonde près)
+    assert 6 <= converger(lambda n: 1e6 * min(n, 6)).voulu <= 8
+    assert converger(lambda n: 1e6 * n).voulu == 16
+    assert converger(lambda n: 1e6).voulu <= 6
+    r = converger(lambda n: 1e6 * n)
+    r.coupure()
+    assert r.voulu == 8
+    petit, gros = Profil(2, 4 << 30), Profil(16, 64 << 30)
+    assert petit.plafond == 4 and gros.plafond == 16
+    assert petit.morceau(1, 1e5, 0) == 4 * MIO and gros.morceau(1, 1e8, 0) == 32 * MIO
+    assert gros.morceau(1 << 47, 0, (1 << 47) >> 21) == 64 * MIO

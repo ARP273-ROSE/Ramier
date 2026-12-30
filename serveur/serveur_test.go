@@ -47,7 +47,11 @@ func (b *banc) demarrer() {
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	b.s = &Serveur{etat: etat, depot: racine, depotChemin: b.depot, journal: log.New(io.Discard, "", 0),
+	cle, err := etat.cleServeur()
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.s = &Serveur{cle: cle, etat: etat, depot: racine, depotChemin: b.depot, journal: log.New(io.Discard, "", 0),
 		nonces: &nonces{vus: map[string]time.Time{}}, echecsSignature: nouveauLimiteur(1000, time.Minute),
 		echecsAppairage: nouveauLimiteur(5, time.Hour), appairageGlobal: nouveauLimiteur(30, time.Hour)}
 	b.srv = httptest.NewServer(b.s.Routes())
@@ -60,44 +64,18 @@ func (b *banc) redemarrer() {
 }
 
 func (b *banc) appairer() {
-	code, err := b.s.creerInvitation("test", time.Hour, false)
+	code, err := b.s.creerInvitation("test", time.Hour)
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	corps, _ := json.Marshal(map[string]string{"code": code, "nom": "banc", "cle": base64.StdEncoding.EncodeToString(pub)})
-	r, err := http.Post(b.srv.URL+"/v1/appairage", "application/json", bytes.NewReader(corps))
-	if err != nil || r.StatusCode != 200 {
-		b.t.Fatalf("appairage : %v %v", err, r.StatusCode)
+	statut, id, priv := b.tenterAppairage(code, "banc")
+	if statut != 200 {
+		b.t.Fatalf("appairage : %d", statut)
 	}
-	var rep map[string]string
-	json.NewDecoder(r.Body).Decode(&rep)
-	b.id, b.priv = rep["appareil"], priv
+	b.id, b.priv = id, priv
 }
 
 func hexsha(d []byte) string { h := sha256.Sum256(d); return hex.EncodeToString(h[:]) }
-
-func (b *banc) requete(methode, uri string, corps []byte, contenu string) *http.Response {
-	if contenu == "" {
-		contenu = hexsha(corps)
-	}
-	nonce := make([]byte, 16)
-	rand.Read(nonce)
-	n := hex.EncodeToString(nonce)
-	horo := strconv.FormatInt(time.Now().Unix(), 10)
-	req, _ := http.NewRequest(methode, b.srv.URL+uri, bytes.NewReader(corps))
-	req.Header.Set("X-Ramier-Appareil", b.id)
-	req.Header.Set("X-Ramier-Horodatage", horo)
-	req.Header.Set("X-Ramier-Nonce", n)
-	req.Header.Set("X-Ramier-Contenu", contenu)
-	req.Header.Set("X-Ramier-Signature", base64.StdEncoding.EncodeToString(
-		ed25519.Sign(b.priv, messageASigner(methode, uri, horo, n, contenu))))
-	r, err := http.DefaultClient.Do(req)
-	if err != nil {
-		b.t.Fatal(err)
-	}
-	return r
-}
 
 func lire(r *http.Response) map[string]any {
 	defer r.Body.Close()
@@ -246,6 +224,7 @@ func TestSecurite(t *testing.T) {
 		t.Fatalf("sans signature : %d", r.StatusCode)
 	}
 	// rejeu exact d'une requête signée
+	sid, _ := b.session()
 	nonce := hex.EncodeToString(aleatoire(16))
 	horo := strconv.FormatInt(time.Now().Unix(), 10)
 	vide := hexsha(nil)
@@ -253,7 +232,7 @@ func TestSecurite(t *testing.T) {
 	faire := func() int {
 		req, _ := http.NewRequest("GET", b.srv.URL+"/v1/moi", nil)
 		for k, v := range map[string]string{"X-Ramier-Appareil": b.id, "X-Ramier-Horodatage": horo,
-			"X-Ramier-Nonce": nonce, "X-Ramier-Contenu": vide, "X-Ramier-Signature": sig} {
+			"X-Ramier-Nonce": nonce, "X-Ramier-Contenu": vide, "X-Ramier-Signature": sig, enteteSession: sid} {
 			req.Header.Set(k, v)
 		}
 		r, _ := http.DefaultClient.Do(req)
@@ -302,20 +281,15 @@ func TestSecurite(t *testing.T) {
 
 func TestInvitationUsageUnique(t *testing.T) {
 	b := nouveauBanc(t)
-	code, _ := b.s.creerInvitation("x", time.Hour, false)
-	pub, _, _ := ed25519.GenerateKey(rand.Reader)
-	essai := func(c string) int {
-		corps, _ := json.Marshal(map[string]string{"code": c, "nom": "p", "cle": base64.StdEncoding.EncodeToString(pub)})
-		r, _ := http.Post(b.srv.URL+"/v1/appairage", "application/json", bytes.NewReader(corps))
-		return r.StatusCode
-	}
+	code, _ := b.s.creerInvitation("x", time.Hour)
+	essai := func(c string) int { st, _, _ := b.tenterAppairage(c, "p"); return st }
 	if essai(code) != 200 || essai(code) != 403 {
 		t.Fatal("invitation réutilisable")
 	}
 	for i := 0; i < 10; i++ {
 		essai("FAUX0-FAUX0-FAUX0-FAUX0-FAUX0")
 	}
-	code2, _ := b.s.creerInvitation("y", time.Hour, false)
+	code2, _ := b.s.creerInvitation("y", time.Hour)
 	if essai(code2) != 429 {
 		t.Fatal("pas de limite après des échecs répétés")
 	}

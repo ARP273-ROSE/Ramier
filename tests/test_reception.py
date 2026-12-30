@@ -40,22 +40,23 @@ class FausseBoite:
 
     def boite(self):
         self._panne()
-        return {"recoit": self.recoit, "morceau": MORCEAU, "fichiers": [
-            {"id": i, "chemin": c, "taille": len(d), "modifie": 1700000000}
+        return {"recoit": self.recoit, "fichiers": [
+            {"id": i, "chemin": c, "taille": len(d), "modifie": 1700000000, "morceau": MORCEAU}
             for i, (c, d) in self.fichiers.items() if i not in self.accuses] if self.recoit else []}
 
-    def morceau_boite(self, ident, n):
+    def morceau_boite(self, ident, n, progres=None):
         time.sleep(self.lenteur)
         self._panne()
         if ident not in self.fichiers:
             raise ErreurServeur(404, "fichier_inconnu")
         d = self.fichiers[ident][1][n * MORCEAU:(n + 1) * MORCEAU]
         self.servis.append((ident, n))
-        h = hashlib.sha256(d).hexdigest()
+        if progres:
+            progres(len(d) // 2)
         with self.verrou:
             if self.alea.random() < self.abimes:
-                d = b"\0" * len(d)
-        return d, h
+                raise ErreurReseau("réponse altérée")
+        return d
 
     def recu(self, ident):
         self._panne()
@@ -116,7 +117,7 @@ def test_reprise_apres_fermeture(lancer):
     assert not (r.destination / "gros.bin").exists()
     r2 = lancer(b)
     attendre(lambda: b.accuses)
-    assert len(b.servis) <= 60 + 2, f"{deja} morceaux déjà reçus ont été redemandés"
+    assert len(b.servis) <= 60 + r.regul.plafond, f"{deja} morceaux déjà reçus ont été redemandés"
     assert (r2.destination / "gros.bin").read_bytes() == data
     assert not (r2.destination / R.EN_COURS).exists()
 
@@ -132,19 +133,20 @@ def test_rien_n_est_ecrase(lancer, tmp_path):
 
 
 HOSTILES = ["../evade.txt", "/etc/x", "a/../../b", "C:/x", "a\\..\\b", "x:flux", "CON", "a/nul.txt", "fin.", "fin ",
-            "", "a//b", ".ramier-en-cours/x", "a\nb", "COM¹.txt"]
+            "", "a//b", ".ramier-en-cours/x", "a\nb", "COM¹.txt", "photo\u202egpj.exe"]
+PIEGES = ["desktop.ini", "a/x.LNK", "x.url", "x.scf", "x.library-ms"]
 
 
 def test_noms_hostiles(lancer, tmp_path):
     assert all(R.chemin_sur(c) is None for c in HOSTILES)
     assert R.chemin_sur("Été/.config/été (2).tar.gz")
-    b = FausseBoite({c: b"mal" for c in HOSTILES} | {"bon.txt": b"bien"})
+    b = FausseBoite({c: b"mal" for c in HOSTILES + PIEGES} | {"bon.txt": b"bien"})
     r = lancer(b)
     attendre(lambda: b.accuses)
     time.sleep(0.2)
     assert [p.name for p in (tmp_path / "recus").rglob("*") if p.is_file()] == ["bon.txt"]
     assert not (tmp_path / "evade.txt").exists()
-    assert sum(x.etat == R.R_ERREUR for x in r.receptions.values()) == len(HOSTILES)
+    assert sum(x.etat == R.R_ERREUR for x in r.receptions.values()) == len(HOSTILES + PIEGES)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="liens symboliques")

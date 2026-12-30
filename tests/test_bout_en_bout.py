@@ -41,6 +41,8 @@ class Serveur:
         self.boite = tmp / "boite"
         self.boite.mkdir()
         self.port = port_libre()
+        # commandes d'administration de CE serveur (essais lancés en parallèle)
+        os.environ["RAMIER_PORT_ADMIN"] = str(port_libre())
         self.url = f"http://127.0.0.1:{self.port}"
         self.p = None
 
@@ -78,10 +80,7 @@ def serveur(tmp_path):
 
 def appairer(serveur, dossier, *options):
     base, code = I.lire_invitation(serveur.inviter(*options))
-    cle, pub = I.nouvelle_cle()
-    appareil = Client(base).appairer(code, "essai", pub)
-    ident = I.Identite(base, appareil, cle)
-    I.enregistrer(dossier, ident)
+    I.enregistrer(dossier, I.appairer(base, code, "essai"))
     return I.charger(dossier)
 
 
@@ -225,7 +224,7 @@ def test_reception_avec_coupure(serveur, tmp_path):
     (peut-être encore en cours de copie) avant d'être proposé."""
     from ramier.reception import Recepteur
     fichiers = fabriquer(serveur.boite)
-    ident = appairer(serveur, tmp_path, "reception")
+    ident = appairer(serveur, tmp_path, "boite")
     r = Recepteur(Client(ident.serveur, ident, delai=5), tmp_path, tmp_path / "recus", periode=1)
     r.demarrer()
     fin = time.monotonic() + 60
@@ -253,14 +252,15 @@ def test_d_un_pc_a_l_autre(serveur, tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir(), b.mkdir()
     exp, dst = appairer(serveur, a), appairer(serveur, b, "reception")
-    subprocess.run([str(BINAIRE), "expedition", exp.appareil, "oui"], check=True, capture_output=True)
+    subprocess.run([str(BINAIRE), "droit", exp.appareil, "expedition", "oui"], check=True, capture_output=True)
+    (serveur.boite / "pas pour lui.txt").write_bytes(b"x")
     fichiers = fabriquer(tmp_path / "src")
     c = Client(exp.serveur, exp)
     (d,) = c.moi()["destinataires"]
-    assert d == {"id": dst.appareil, "nom": "essai"} and Client(dst.serveur, dst).moi()["destinataires"] == []
+    assert (d["id"], d["nom"]) == (dst.appareil, "essai") and Client(dst.serveur, dst).moi()["destinataires"] == []
     m = Moteur(c, a, paralleles=6, morceau=2 * MIO)
     m.demarrer()
-    m.ajouter([tmp_path / "src" / "Vacances"], d["id"], d["nom"])
+    m.ajouter([tmp_path / "src" / "Vacances"], d["id"], d["nom"], d["cle"])
     assert attendre(m)["erreurs"] == 0
     m.suivre_colis()
     assert {t.etat for t in m.taches} == {DEPOSE}

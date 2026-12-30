@@ -108,8 +108,12 @@ Right-clicking a line also lets you \menu{Cancel sending} that file or show it i
 
 \subsection{Sending to another PC}
 
-If the server's owner allowed it, a \menu{Send to} list appears above the drop area. Pick the
-recipient \textbf{before} dropping the files.
+If the server's owner allowed it, Ramier asks who the files are for as soon as you add some. Click
+the recipient's PC, or the server.
+
+\capture[0.5]{../capture_question-en.png}
+
+The list then shows where each file stands.
 
 \capture{../capture_destinataire-en.png}
 
@@ -161,14 +165,16 @@ detected and sent again in full; a deleted file goes into error.}
 
 \menu{Settings} menu:
 \begin{itemize}
-\item \menu{Simultaneous transfers} (6 by default): how many chunks go at the same time. On a fast
-      fibre line, 8 to 12 may be faster; on a slow line, 2 to 4 are enough.
-\item \menu{Chunk size} (16~MB by default): on a very slow line, 8~MB; do not go beyond 64~MB.
+\item \menu{Receive automatically}, the folder for received files and starting with Windows: see
+      “Receiving files”.
 \item \menu{Connect with an invitation…}: replace this PC's access (new server, access removed and
       given back).
 \end{itemize}
-The first two settings apply the next time Ramier starts. The language is chosen in the \menu{Language}
-menu.
+The language is chosen in the \menu{Language} menu.
+
+There is no speed setting: Ramier measures the throughput and picks the number of simultaneous
+transfers and the chunk size on its own, according to your line and to the PC's processor and
+memory. It gives way to your other programs, so as not to slow them down.
 
 \section{If something goes wrong}\label{sec:problemes}
 
@@ -186,6 +192,7 @@ File unreadable & The file was moved, deleted, or another program is locking it.
 then right-click → \menu{Retry}. \\
 Not enough space on this PC & Free some space (or change the folder for received files), then
 \menu{Received} tab → \menu{Check now}. \\
+Access to renew after version 1.3 & Encryption changed the keys: ask for a new invitation. \\
 File name refused & The name contains a forbidden character; rename the file and add it again. \\
 \bottomrule
 \end{tabularx}
@@ -199,7 +206,14 @@ transfers are finished.
 \section{What protects your transfers}
 
 \begin{itemize}
-\item \textbf{Encryption}: everything goes over HTTPS.
+\item \textbf{End-to-end encrypted}: on top of HTTPS, Ramier itself encrypts everything it exchanges
+      with the server (AES-256). Intermediaries on the Internet see neither names nor content.
+\item \textbf{From PC to PC}, the file is encrypted for the recipient's PC alone: even the server can
+      read neither its name nor its content. What you send \emph{to the server} is stored there
+      readable, since its owner must be able to open it.
+\item \textbf{Security code}: hover over a PC's name when sending, and compare by phone with the one
+      shown in \menu{Help → About} on the other PC. If they match, nobody is sitting in between.
+\item \textbf{The right server}: the invitation carries its key's fingerprint; a fake server is refused.
 \item \textbf{One key per PC}: when connecting, Ramier creates a secret key (Ed25519). On Windows it
       is encrypted by Windows and tied to your account: copied elsewhere, it is useless. Only the
       public part is given to the server.

@@ -31,6 +31,17 @@ var reservesWindows = map[string]bool{
 	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
 }
 
+// Fichiers que l'Explorateur interprète en AFFICHANT un dossier, sans clic :
+// ils peuvent livrer le mot de passe Windows (NTLM) à un serveur distant.
+func fichierPiege(chemin string) bool {
+	n := strings.ToLower(path.Base(chemin))
+	switch path.Ext(n) {
+	case ".lnk", ".url", ".scf", ".pif", ".library-ms", ".searchconnector-ms", ".search-ms", ".theme":
+		return true
+	}
+	return n == "desktop.ini" || n == "autorun.inf"
+}
+
 func assainirChemin(brut string) (string, error) {
 	if brut == "" || len(brut) > maxChemin || !utf8.ValidString(brut) {
 		return "", errChemin
@@ -51,7 +62,8 @@ func assainirChemin(brut string) (string, error) {
 			return "", errChemin
 		}
 		for _, r := range p {
-			if r < 0x20 || r == 0x7f || strings.ContainsRune(interditsWindows, r) {
+			// contrôles, et caractères qui inversent l'affichage (« exe.jpg » qui est un .exe)
+			if r < 0x20 || r >= 0x7f && r < 0xa0 || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 || strings.ContainsRune(interditsWindows, r) {
 				return "", errChemin
 			}
 		}

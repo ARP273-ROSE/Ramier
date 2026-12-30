@@ -23,7 +23,7 @@ func (b *banc) avecBoite(recoit bool) string {
 	bo.repos = 0
 	b.s.boite = bo
 	if recoit {
-		if err := b.s.autoriserReception(b.id, true); err != nil {
+		if err := b.s.autoriser(b.id, "boite", true); err != nil {
 			b.t.Fatal(err)
 		}
 	}
@@ -78,7 +78,7 @@ func TestBoiteRecuperation(t *testing.T) {
 	for n := range 3 {
 		r := b.requete("GET", fmt.Sprintf("/v1/boite/%s/%d", id, n), nil, "")
 		c, _ := io.ReadAll(r.Body)
-		if r.StatusCode != 200 || r.Header.Get("X-Ramier-Contenu") != hexsha(c) {
+		if r.StatusCode != 200 {
 			t.Fatalf("morceau %d : %d", n, r.StatusCode)
 		}
 		recu = append(recu, c...)
@@ -130,12 +130,22 @@ func TestBoiteCloisonnee(t *testing.T) {
 	if r := b.requete("POST", "/v1/boite/"+id+"/recu", []byte("{}"), ""); r.StatusCode != 404 {
 		t.Fatalf("accusé : %d", r.StatusCode)
 	}
+	// peut recevoir des autres, mais pas ce dossier-là
+	b.s.autoriser(b.id, "reception", true)
+	if v := lire(b.requete("GET", "/v1/boite", nil, "")); v["recoit"] != true || len(v["fichiers"].([]any)) != 0 {
+		t.Fatalf("dossier d'un autre visible : %v", v)
+	}
+	for _, q := range [][2]string{{"GET", "/0"}, {"POST", "/recu"}} {
+		if r := b.requete(q[0], "/v1/boite/"+id+q[1], corpsDe(q[0]), ""); r.StatusCode != 404 {
+			t.Fatalf("%v : %d", q, r.StatusCode)
+		}
+	}
 	// sans signature
 	if r, _ := b.srv.Client().Get(b.srv.URL + "/v1/boite"); r.StatusCode != 401 {
 		t.Fatalf("sans signature : %d", r.StatusCode)
 	}
 	// autorisé puis révoqué
-	b.s.autoriserReception(b.id, true)
+	b.s.autoriser(b.id, "boite", true)
 	b.attendreBoite(1)
 	b.s.revoquer(b.id)
 	if r := b.requete("GET", "/v1/boite/"+id+"/0", nil, ""); r.StatusCode != 401 {
@@ -187,4 +197,11 @@ func TestBoiteNeRelitPas(t *testing.T) {
 	if b.s.boite.lu != lu {
 		t.Fatal("disque relu sans changement")
 	}
+}
+
+func corpsDe(methode string) []byte {
+	if methode == "POST" {
+		return []byte("{}")
+	}
+	return nil
 }

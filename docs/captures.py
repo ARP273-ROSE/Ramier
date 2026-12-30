@@ -63,7 +63,7 @@ def main():
 
         def montrer(dlg, lg=lg):
             champ = dlg.findChild(QtWidgets.QLineEdit)
-            champ.setText("https://depot.exemple.org/#K7Q2M-ZP4XA-9WD3T-HR6NB-E5YLC")
+            champ.setText("https://depot.exemple.org/#K7Q2M-ZP4XA-9WD3T-HR6NB-E5YLC.Q2WX7RTB4MNA6KJD3PZC5VHYLE")
             dlg.show()
             attendre(app, 0.3)
             dlg.grab().save(str(ICI / f"capture_invitation-{lg}.png"))
@@ -75,7 +75,7 @@ def main():
 
         # 2. envoi en cours, puis terminé
         cle, _ = I.nouvelle_cle()
-        I.enregistrer(tmp, I.Identite("https://depot.exemple.org", "d" * 32, cle))
+        I.enregistrer(tmp, I.Identite("https://depot.exemple.org", "d" * 32, cle, I.X25519PrivateKey.generate(), b"s" * 32))
         srv = FauxServeur()
         srv.moi = lambda: {"libre": 7_400_000_000_000}
         srv.boite = lambda: {"recoit": False, "fichiers": []}
@@ -89,7 +89,7 @@ def main():
         attendre(app, 4)
         w.grab().save(str(ICI / f"capture_envoi-{lg}.png"))
         srv.morceau = lent
-        while w.moteur.bilan()["actif"]:
+        while w.en_cours:
             attendre(app, 0.2)
         attendre(app, 0.8)
         w.grab().save(str(ICI / f"capture_fini-{lg}.png"))
@@ -99,7 +99,8 @@ def main():
         # 3. envoi à un autre PC
         def expediteur(nom, lg=lg):
             s = FauxServeur()
-            s.moi = lambda: {"libre": 7_400_000_000_000, "destinataires": [{"id": "e" * 32, "nom": nom}]}
+            s.moi = lambda: {"libre": 7_400_000_000_000, "destinataires": [{"id": "e" * 32, "nom": nom,
+                                                                            "cle": "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}]}
             s.boite = lambda: {"recoit": False, "fichiers": []}
             creer, fin = s.creer, s.terminer
             s.creer = lambda *a: creer(*a[:4])
@@ -114,9 +115,17 @@ def main():
         w.resize(1000, 640)
         w.show()
         attendre(app, 0.5)
-        w.choix_dest.setCurrentIndex(1)
+
+        def question(dlg, lg=lg):
+            dlg.show()
+            attendre(app, 0.3)
+            dlg.grab().save(str(ICI / f"capture_question-{lg}.png"))
+            dlg.findChildren(QtWidgets.QPushButton)[0].click()
+            return 1
+
+        QtWidgets.QDialog.exec = question
         w.ajouter([str(tmp / "src" / "Vacances 2026" / "Photos")])
-        while w.moteur.bilan()["actif"]:
+        while w.en_cours:
             attendre(app, 0.2)
         w._verifier_connexion()
         attendre(app, 1.0)

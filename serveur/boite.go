@@ -27,11 +27,12 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const (
-	morceauBoite   = 8 << 20          // 8 Mio : tient en mémoire, plusieurs à la fois
-	lecturesBoite  = 8                // morceaux lus en même temps, tous postes confondus
+	morceauBoite   = 8 << 20          // 8 Mio
+	lecturesBoite  = 32               // morceaux lus en même temps, tous postes confondus
 	reposBoite     = 20 * time.Second // un fichier touché plus récemment est peut-être encore en cours de copie
 	relectureBoite = 10 * time.Minute // seulement si inotify est indisponible
 	journalAccuses = "Fichiers récupérés.txt"
@@ -42,6 +43,8 @@ type fichierBoite struct {
 	Chemin  string `json:"chemin"`
 	Taille  int64  `json:"taille"`
 	Modifie int64  `json:"modifie"`
+	Morceau int64  `json:"morceau"`
+	Env     string `json:"enveloppe,omitempty"`
 	ns      int64
 }
 
@@ -51,11 +54,8 @@ type accuse struct {
 	Quand  time.Time `json:"quand"`
 }
 
-// communs à la boîte et aux colis
-var (
-	placesBoite  = make(chan struct{}, lecturesBoite)
-	tamponsBoite = sync.Pool{New: func() any { t := make([]byte, morceauBoite); return &t }}
-)
+// morceaux lus en même temps, boîte et colis confondus
+var placesBoite = make(chan struct{}, lecturesBoite)
 
 type Boite struct {
 	chemin  string
@@ -164,10 +164,10 @@ func (b *Boite) Lister() []fichierBoite {
 			b.aRelire = true
 			return nil
 		}
-		if propre, err := assainirChemin(p); err != nil || propre != p {
+		if propre, err := assainirChemin(p); err != nil || propre != p || fichierPiege(p) {
 			if !b.refuses[p] {
 				b.refuses[p] = true
-				b.journal.Printf("boîte d'envoi : nom impossible sous Windows, ignoré : %q", p)
+				b.journal.Printf("boîte d'envoi : nom impossible ou raccourci Windows, ignoré : %q", p)
 			}
 			return nil
 		}
@@ -183,7 +183,7 @@ func (b *Boite) Lister() []fichierBoite {
 		}
 		ns := st.ModTime().UnixNano()
 		liste = append(liste, fichierBoite{ID: idBoite(p, st.Size(), ns), Chemin: p, Taille: st.Size(),
-			Modifie: st.ModTime().Unix(), ns: ns})
+			Modifie: st.ModTime().Unix(), Morceau: morceauBoite, ns: ns})
 		return nil
 	})
 	if err != nil {
@@ -242,13 +242,13 @@ func (s *Serveur) listerBoite(w http.ResponseWriter, r *http.Request) {
 	recoit := app.Reception
 	if recoit {
 		var tous []fichierBoite
-		if s.boite != nil {
+		if s.boite != nil && app.Boite {
 			tous = s.boite.Lister()
 		}
 		s.etat.mu.Lock()
 		for id, c := range s.etat.colis {
 			if s.etat.colisPret(app, id) != nil {
-				reste = append(reste, fichierBoite{ID: id, Chemin: c.Chemin, Taille: c.Taille, Modifie: c.Modifie})
+				reste = append(reste, fichierBoite{ID: id, Taille: c.Taille, Morceau: c.Morceau, Env: c.Env})
 			}
 		}
 		for _, f := range tous {
@@ -258,7 +258,7 @@ func (s *Serveur) listerBoite(w http.ResponseWriter, r *http.Request) {
 		}
 		s.etat.mu.Unlock()
 	}
-	repondre(w, 200, map[string]any{"recoit": recoit, "morceau": morceauBoite, "fichiers": reste})
+	repondre(w, 200, map[string]any{"recoit": recoit, "fichiers": reste})
 }
 
 func (s *Serveur) envoyerMorceau(w http.ResponseWriter, r *http.Request) {
@@ -270,13 +270,14 @@ func (s *Serveur) envoyerMorceau(w http.ResponseWriter, r *http.Request) {
 	var racine *os.Root
 	var fichier string
 	f, ok := s.boite.trouver(id)
-	if ok {
+	if ok && app.Boite {
 		racine, fichier = s.boite.racine, f.Chemin
 	} else {
+		ok = false
 		s.etat.mu.Lock()
 		if c := s.etat.colisPret(app, id); c != nil {
 			racine, fichier, ok = s.depot, c.fichier(), true
-			f = fichierBoite{ID: id, Chemin: c.Chemin, Taille: c.Taille}
+			f = fichierBoite{ID: id, Chemin: "colis", Taille: c.Taille, Morceau: c.Morceau}
 		}
 		s.etat.mu.Unlock()
 	}
@@ -285,7 +286,7 @@ func (s *Serveur) envoyerMorceau(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := strconv.ParseInt(r.PathValue("n"), 10, 64)
-	if err != nil || n < 0 || n >= (f.Taille+morceauBoite-1)/morceauBoite {
+	if err != nil || n < 0 || n >= (f.Taille+f.Morceau-1)/f.Morceau {
 		erreur(w, 400, "morceau")
 		return
 	}
@@ -295,37 +296,32 @@ func (s *Serveur) envoyerMorceau(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		return
 	}
-	debut := n * morceauBoite
-	tampon := tamponsBoite.Get().(*[]byte)
-	defer tamponsBoite.Put(tampon)
-	data := (*tampon)[:min(morceauBoite, f.Taille-debut)]
+	debut := n * f.Morceau
+	longueur := min(f.Morceau, f.Taille-debut)
 	fic, err := racine.Open(fichier)
 	if err != nil {
 		erreur(w, 410, "fichier_change")
 		return
 	}
 	defer fic.Close()
-	_, err = io.ReadFull(io.NewSectionReader(fic, debut, int64(len(data))), data)
-	// contrôlé APRÈS la lecture : les octets lus sont bien ceux de la version annoncée
-	st, err2 := fic.Stat()
-	if err2 != nil || !st.Mode().IsRegular() || st.Size() != f.Taille || f.ns != 0 && st.ModTime().UnixNano() != f.ns {
+	inchange := func() bool {
+		st, err := fic.Stat()
+		return err == nil && st.Mode().IsRegular() && st.Size() == f.Taille && (f.ns == 0 || st.ModTime().UnixNano() == f.ns)
+	}
+	if !inchange() {
 		erreur(w, 410, "fichier_change")
 		return
 	}
-	if err != nil {
-		s.journal.Printf("boîte d'envoi : lecture de %s : %v", f.Chemin, err)
-		erreur(w, 500, "disque")
-		return
-	}
-	h := sha256.Sum256(data)
 	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(15 * time.Minute))
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.Header().Set("Cache-Control", "no-store, no-transform")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Ramier-Contenu", hex.EncodeToString(h[:]))
-	w.Write(data)
-	http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	defer http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	flux := w.(*pli).ecrire(200, longueur)
+	_, err = io.CopyN(flux, io.NewSectionReader(fic, debut, longueur), longueur)
+	// contrôlé APRÈS la lecture : sans dernière trame, le poste rejette le morceau
+	if err != nil || !inchange() {
+		flux.abandonner()
+		panic(http.ErrAbortHandler)
+	}
+	flux.finir()
 }
 
 func (s *Serveur) accuser(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +334,10 @@ func (s *Serveur) accuser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, ok := s.boite.trouver(r.PathValue("id"))
+	if ok && !app.Boite {
+		erreur(w, 404, "fichier_inconnu")
+		return
+	}
 	if !ok {
 		s.etat.mu.Lock()
 		c := s.etat.colisPret(app, r.PathValue("id"))
@@ -388,7 +388,7 @@ func (s *Serveur) noterAccuse(f fichierBoite, app *Appareil) {
 }
 
 func sansControle(r rune) rune {
-	if r < 0x20 || r == 0x7f {
+	if !unicode.IsPrint(r) {
 		return -1
 	}
 	return r
@@ -415,25 +415,26 @@ func (s *Serveur) menageAccuses() {
 	}
 }
 
-func (s *Serveur) autoriserReception(id string, oui bool) error {
+// autoriser donne ou retire un droit : reception, boite ou expedition.
+func (s *Serveur) autoriser(id, droit string, oui bool) error {
 	s.etat.mu.Lock()
 	defer s.etat.mu.Unlock()
 	a := s.etat.app[id]
 	if a == nil {
 		return fmt.Errorf("appareil inconnu")
 	}
-	a.Reception = oui
-	return s.etat.sauverAppareils()
-}
-
-func (s *Serveur) autoriserExpedition(id string, oui bool) error {
-	s.etat.mu.Lock()
-	defer s.etat.mu.Unlock()
-	a := s.etat.app[id]
-	if a == nil {
-		return fmt.Errorf("appareil inconnu")
+	switch droit {
+	case "reception":
+		a.Reception = oui
+		a.Boite = a.Boite && oui
+	case "boite":
+		a.Boite = oui
+		a.Reception = a.Reception || oui
+	case "expedition":
+		a.Expedition = oui
+	default:
+		return fmt.Errorf("droit inconnu : %s", droit)
 	}
-	a.Expedition = oui
 	return s.etat.sauverAppareils()
 }
 
@@ -448,7 +449,7 @@ func (s *Serveur) vueBoite() []map[string]string {
 	defer s.etat.mu.Unlock()
 	for _, f := range tous {
 		for _, a := range s.etat.app {
-			if !a.Reception || a.Revoque {
+			if !a.Boite || a.Revoque {
 				continue
 			}
 			etat := "en attente"
@@ -467,7 +468,7 @@ func (s *Serveur) vueBoite() []map[string]string {
 		if a := s.etat.app[c.Pour]; a != nil {
 			nom = a.Nom
 		}
-		l = append(l, map[string]string{"chemin": c.Chemin, "taille": strconv.FormatInt(c.Taille, 10),
+		l = append(l, map[string]string{"chemin": "(chiffré) " + c.ID, "taille": strconv.FormatInt(c.Taille, 10),
 			"appareil": nom, "etat": etat})
 	}
 	sort.SliceStable(l, func(i, j int) bool { return l[i]["chemin"] < l[j]["chemin"] })

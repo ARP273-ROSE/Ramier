@@ -46,7 +46,8 @@
     "identite.json",
     "journal.json",
     "historique.log",
-    "recus.json"
+    "recus.json",
+    "destinataires.json"
   ],
   "icone_png": "logo_256.png",
   "icone_grande": "logo_512.png",
@@ -77,6 +78,7 @@
     "tests/test_kit.py",
     "tests/test_identite.py",
     "tests/test_moteur.py",
+    "tests/test_scelle.py",
     "tests/test_reception.py",
     "tests/test_fenetre.py",
     "tests/test_signature_maj.py",

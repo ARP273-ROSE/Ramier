@@ -13,6 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
 
 
+CLE = "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="       # clé publique X25519 valable
+
+
 @pytest.fixture(scope="module")
 def app():
     from ramier import i18n, style
@@ -47,7 +50,7 @@ def test_envoi_depuis_la_fenetre(app, tmp_path, monkeypatch):
     from ramier import fenetre
     from ramier import identite as I
     cle, _ = I.nouvelle_cle()
-    I.enregistrer(tmp_path, I.Identite("https://depot.exemple.org", "c" * 32, cle))
+    I.enregistrer(tmp_path, I.Identite("https://depot.exemple.org", "c" * 32, cle, I.X25519PrivateKey.generate(), b"s" * 32))
     srv = FauxServeur()
     srv.moi = lambda: {"libre": 10**12}
     srv.boite = lambda: {"recoit": False, "fichiers": []}
@@ -59,7 +62,7 @@ def test_envoi_depuis_la_fenetre(app, tmp_path, monkeypatch):
     w = fenetre.FenetrePrincipale(tmp_path)
     w.show()
     w.ajouter([str(src)])
-    _attendre(app, lambda: len(srv.recus) == 5)
+    _attendre(app, lambda: len(srv.recus) == 5 and not w.en_cours)
     w._rafraichir()
     assert w.table.rowCount() == 5
     assert "Tout est envoyé" in w.resume.text()
@@ -80,7 +83,7 @@ def test_reception_dans_la_fenetre(app, tmp_path, monkeypatch):
     from ramier import reception
     monkeypatch.setattr(reception, "MARGE_DISQUE", 0)
     cle, _ = I.nouvelle_cle()
-    I.enregistrer(tmp_path, I.Identite("https://depot.exemple.org", "c" * 32, cle))
+    I.enregistrer(tmp_path, I.Identite("https://depot.exemple.org", "c" * 32, cle, I.X25519PrivateKey.generate(), b"s" * 32))
     srv = FausseBoite({"Photos/a.jpg": os.urandom(5000), "b.txt": b"x"})
     srv.moi = lambda: {"libre": 10**12}
     monkeypatch.setattr(fenetre, "Client", lambda *a, **k: srv)
@@ -128,9 +131,9 @@ def test_choix_du_destinataire(app, tmp_path, monkeypatch):
     from ramier import fenetre
     from ramier import identite as I
     cle, _ = I.nouvelle_cle()
-    I.enregistrer(tmp_path, I.Identite("https://depot.exemple.org", "c" * 32, cle))
+    I.enregistrer(tmp_path, I.Identite("https://depot.exemple.org", "c" * 32, cle, I.X25519PrivateKey.generate(), b"s" * 32))
     srv = FauxServeur()
-    dest, pour, recus = [{"id": "d" * 32, "nom": "PC du salon"}], [], []
+    dest, pour, recus = [{"id": "d" * 32, "nom": "PC du salon", "cle": CLE}], [], []
     srv.moi = lambda: {"libre": 10**12, "destinataires": dest}
     srv.boite = lambda: {"recoit": False}
     creer, terminer = srv.creer, srv.terminer
@@ -141,10 +144,27 @@ def test_choix_du_destinataire(app, tmp_path, monkeypatch):
     (tmp_path / "a.txt").write_bytes(b"x")
     w = fenetre.FenetrePrincipale(tmp_path)
     w.show()
-    _attendre(app, lambda: w.ligne_dest.isVisible())
-    assert w.choix_dest.count() == 2 and not w.choix_dest.currentData()     # par défaut : le serveur
-    w.choix_dest.setCurrentIndex(1)
+    _attendre(app, lambda: w._destinataires)
+    boutons, clic = [], []
+
+    def repondre(dlg):
+        b = dlg.findChildren(QtWidgets.QPushButton)
+        boutons[:] = [x.text() for x in b]
+        assert not any(x.isDefault() or x.autoDefault() for x in b)
+        b[clic[0]].click()
+    monkeypatch.setattr(QtWidgets.QDialog, "exec", repondre)
+    dest[0]["cle"] = "B" + CLE[1:]       # autre clé pour le même PC : écarté
+    w._verifier_connexion()
+    _attendre(app, lambda: not w._destinataires)
+    assert "a changé" in w.statusBar().currentMessage()
+    dest[0]["cle"] = CLE
+    w._verifier_connexion()
+    _attendre(app, lambda: w._destinataires)
+    clic[:] = [2]                       # Annuler : rien ne part
     w.ajouter([str(tmp_path / "a.txt")])
+    assert boutons == ["PC du salon", "Le serveur (depot.exemple.org)", "Annuler"] and not w.moteur.taches
+    clic[:] = [0]
+    w._ajouter_apres_depot([str(tmp_path / "a.txt")])
     _attendre(app, lambda: w.moteur.bilan()["termines"] == 1)
     w._rafraichir()
     assert pour == ["d" * 32]
@@ -154,8 +174,16 @@ def test_choix_du_destinataire(app, tmp_path, monkeypatch):
     _attendre(app, lambda: "a récupéré" in w.statusBar().currentMessage())
     w._rafraichir()
     assert "Récupéré" in w.table.item(0, 3).text()
-    dest.clear()                        # droit retiré : le choix disparaît et revient au serveur
+    clic[:] = [1]                       # le serveur
+    w.ajouter([str(tmp_path / "a.txt")])
+    _attendre(app, lambda: w.moteur.bilan()["termines"] == 2)
+    assert pour == ["d" * 32, ""]
+    assert w._lire_destinataires() == [("d" * 32, "PC du salon", CLE)]   # connus dès le prochain lancement
+    dest.clear()                        # droit retiré : plus de question
     w._verifier_connexion()
-    _attendre(app, lambda: not w.ligne_dest.isVisible())
-    assert not w.choix_dest.currentData()
+    _attendre(app, lambda: not w._destinataires)
+    boutons.clear()
+    w.ajouter([str(tmp_path / "a.txt")])
+    assert not boutons
+    _attendre(app, lambda: not w.en_cours)
     w.close()

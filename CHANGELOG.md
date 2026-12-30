@@ -1,5 +1,26 @@
 # Journal des versions — Ramier
 
+### 1.3.0
+
+- Chiffrement de bout en bout : les intermédiaires sur Internet ne voient ni les noms ni le contenu.
+  D'un PC à l'autre, même le serveur ne peut pas lire le fichier.
+- **Une nouvelle invitation est nécessaire** après cette mise à jour (les clés ont changé).
+- Plus aucun réglage de vitesse : Ramier s'adapte seul à la ligne et au PC, sans ralentir les autres
+  programmes.
+- Les barres avancent en continu, à l'envoi comme à la réception. La fenêtre reste fluide avec des
+  milliers de fichiers.
+- Quand on ajoute des fichiers, Ramier demande à qui les envoyer.
+- Sécurité renforcée : raccourcis Windows et noms trompeurs refusés dans les deux sens, révocation
+  qui efface ce qui était en route, protections contre la saturation et les journaux falsifiés.
+- End-to-end encryption: intermediaries on the Internet see neither names nor content. From PC to PC,
+  even the server cannot read the file.
+- **A new invitation is needed** after this update (the keys have changed).
+- No more speed settings: Ramier adapts to the line and the PC, without slowing other programs down.
+- Bars move continuously, sending and receiving. The window stays smooth with thousands of files.
+- When files are added, Ramier asks who they are for.
+- Stronger security: Windows shortcuts and deceptive names refused both ways, revoking a PC erases
+  what was in transit, protection against flooding and forged logs.
+
 ### 1.2.0
 
 - Envoyer directement à un autre PC : si le serveur l'autorise, une liste « Envoyer à » permet de
