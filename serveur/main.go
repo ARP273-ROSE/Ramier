@@ -3,10 +3,13 @@ package main
 // Ramier — serveur de dépôt de fichiers.
 //
 //   ramier serveur                      lance le service (variables RAMIER_*)
-//   ramier inviter [libellé] [durée]    crée une invitation (défaut 72h)
+//   ramier inviter [libellé] [durée] [reception]   crée une invitation (défaut 72h) ;
+//                                       « reception » : ce poste pourra aussi recevoir
 //   ramier appareils                    liste les appareils appairés
 //   ramier revoquer <id>                coupe un appareil
 //   ramier envois                       envois en cours
+//   ramier reception <id> oui|non       autorise un appareil à recevoir la boîte d'envoi
+//   ramier boite                        fichiers de la boîte d'envoi : en attente ou récupérés
 //
 // Les commandes d'administration parlent au service par 127.0.0.1:8081, qui
 // n'existe qu'à l'intérieur du conteneur (docker exec).
@@ -40,7 +43,7 @@ func env(nom, defaut string) string {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage : ramier serveur | inviter [libellé] [durée] | appareils | revoquer <id> | envois")
+		fmt.Fprintln(os.Stderr, "usage : ramier serveur | inviter [libellé] [durée] [reception] | appareils | revoquer <id> | envois | reception <id> oui|non | boite")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -54,8 +57,15 @@ func main() {
 		if len(os.Args) > 3 {
 			duree = os.Args[3]
 		}
+		reception := ""
+		if len(os.Args) > 4 {
+			if os.Args[4] != "reception" {
+				log.Fatalf("option inconnue : %s", os.Args[4])
+			}
+			reception = "&reception=oui"
+		}
 		var r struct{ Code, Lien string }
-		admin("POST", "/admin/inviter?libelle="+url.QueryEscape(libelle)+"&duree="+url.QueryEscape(duree), &r)
+		admin("POST", "/admin/inviter?libelle="+url.QueryEscape(libelle)+"&duree="+url.QueryEscape(duree)+reception, &r)
 		fmt.Printf("Code d'invitation (usage unique, %s) :\n\n    %s\n\n", duree, r.Code)
 		if r.Lien != "" {
 			fmt.Printf("À coller tel quel dans l'application :\n\n    %s\n\n", r.Lien)
@@ -67,8 +77,10 @@ func main() {
 			etat := "actif"
 			if a.Revoque {
 				etat = "RÉVOQUÉ"
+			} else if a.Reception {
+				etat = "actif+réc"
 			}
-			fmt.Printf("%s  %-20s  %-8s  appairé %s  vu %s  (%s)\n", a.ID, a.Nom, etat,
+			fmt.Printf("%s  %-20s  %-9s  appairé %s  vu %s  (%s)\n", a.ID, a.Nom, etat,
 				a.Cree.Local().Format("2006-01-02 15:04"), a.VuLe.Local().Format("2006-01-02 15:04"), a.Invitation)
 		}
 	case "revoquer":
@@ -82,6 +94,18 @@ func main() {
 		admin("GET", "/admin/envois", &l)
 		for _, e := range l {
 			fmt.Printf("%v  %v  %v/%v morceaux  %v octets  maj %v\n", e["id"], e["chemin"], e["recus"], e["nb"], e["taille"], e["maj"])
+		}
+	case "reception":
+		if len(os.Args) < 4 || os.Args[3] != "oui" && os.Args[3] != "non" {
+			log.Fatal("reception <id> oui|non")
+		}
+		admin("POST", "/admin/reception?id="+url.QueryEscape(os.Args[2])+"&oui="+os.Args[3], nil)
+		fmt.Println("réception :", os.Args[3])
+	case "boite":
+		var l []map[string]string
+		admin("GET", "/admin/boite", &l)
+		for _, f := range l {
+			fmt.Printf("%s  (%s octets)  %s : %s\n", f["chemin"], f["taille"], f["appareil"], f["etat"])
 		}
 	default:
 		log.Fatalf("commande inconnue : %s", os.Args[1])
@@ -133,6 +157,12 @@ func lancerServeur() {
 		appairageGlobal: nouveauLimiteur(30, time.Hour),
 		relais:          relais,
 	}
+	if c := os.Getenv("RAMIER_BOITE"); c != "" {
+		if s.boite, err = ouvrirBoite(c, journal); err != nil {
+			journal.Fatalf("boîte d'envoi %s : %v", c, err)
+		}
+		s.boite.Lister() // premier passage : pose la surveillance
+	}
 	s.menage()
 	go func() {
 		for range time.Tick(time.Hour) {
@@ -178,7 +208,7 @@ func (s *Serveur) routesAdmin() http.Handler {
 			erreur(w, 400, "duree")
 			return
 		}
-		code, err := s.creerInvitation(r.URL.Query().Get("libelle"), d)
+		code, err := s.creerInvitation(r.URL.Query().Get("libelle"), d, r.URL.Query().Get("reception") == "oui")
 		if err != nil {
 			erreur(w, 500, err.Error())
 			return
@@ -200,6 +230,18 @@ func (s *Serveur) routesAdmin() http.Handler {
 		}
 		s.journal.Printf("appareil %s révoqué", r.URL.Query().Get("id"))
 		repondre(w, 200, map[string]bool{"ok": true})
+	})
+	m.HandleFunc("POST /admin/reception", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if err := s.autoriserReception(q.Get("id"), q.Get("oui") == "oui"); err != nil {
+			erreur(w, 404, err.Error())
+			return
+		}
+		s.journal.Printf("appareil %s, réception : %s", q.Get("id"), q.Get("oui"))
+		repondre(w, 200, map[string]bool{"ok": true})
+	})
+	m.HandleFunc("GET /admin/boite", func(w http.ResponseWriter, r *http.Request) {
+		repondre(w, 200, s.vueBoite())
 	})
 	m.HandleFunc("GET /admin/envois", func(w http.ResponseWriter, r *http.Request) {
 		s.etat.mu.Lock()

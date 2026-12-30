@@ -91,7 +91,7 @@ class Client:
         return h
 
     def requete(self, methode: str, chemin: str, corps: bytes = b"", contenu: str | None = None,
-                delai: float | None = None, _essai: int = 0) -> dict:
+                delai: float | None = None, _essai: int = 0, brut: bool = False):
         uri = self.prefixe + chemin
         if contenu is None:
             contenu = hashlib.sha256(corps).hexdigest() if corps else VIDE
@@ -116,8 +116,10 @@ class Client:
             # requêtes : un seul nouvel essai immédiat, sur une connexion neuve
             if _essai == 0 and isinstance(e, (http.client.RemoteDisconnected, BrokenPipeError,
                                               ConnectionResetError)):
-                return self.requete(methode, chemin, corps, contenu, delai, 1)
+                return self.requete(methode, chemin, corps, contenu, delai, 1, brut)
             raise ErreurReseau(str(e) or type(e).__name__) from e
+        if brut and r.status == 200:
+            return data, r.getheader("X-Ramier-Contenu", "")
         try:
             rep = json.loads(data) if data else {}
         except ValueError:
@@ -131,7 +133,7 @@ class Client:
                 heure = r.getheader("X-Ramier-Heure")
                 if heure and heure.isdigit():
                     self.decalage = int(heure) - int(time.time())
-                    return self.requete(methode, chemin, corps, contenu, delai, _essai + 1)
+                    return self.requete(methode, chemin, corps, contenu, delai, _essai + 1, brut)
             raise ErreurServeur(r.status, motif)
         return rep
 
@@ -164,6 +166,18 @@ class Client:
 
     def annuler(self, ident: str) -> dict:
         return self.requete("DELETE", f"/v1/envois/{ident}")
+
+    # ---------- réception ----------
+
+    def boite(self) -> dict:
+        return self.requete("GET", "/v1/boite")
+
+    def morceau_boite(self, ident: str, n: int) -> tuple[bytes, str]:
+        """Rend (octets, empreinte annoncée)."""
+        return self.requete("GET", f"/v1/boite/{ident}/{n}", brut=True)
+
+    def recu(self, ident: str) -> dict:
+        return self.requete("POST", f"/v1/boite/{ident}/recu", b"{}")
 
 
 def nom_du_poste() -> str:

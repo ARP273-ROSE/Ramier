@@ -32,7 +32,7 @@ Une fois pour toutes : \textbf{coller l'invitation}.\\[1mm]
 Ensuite, à chaque fois : \textbf{glisser les fichiers dans la fenêtre} \quad → \quad c'est tout.
 \end{tcolorbox}
 \vfill
-{\footnotesize\color{summit}\sffamily Windows \textbullet{} macOS \textbullet{} Linux\par}
+{\footnotesize\color{summit}\sffamily Windows \textbullet{} Linux\par}
 \end{titlepage}
 
 \tableofcontents
@@ -41,7 +41,7 @@ Ensuite, à chaque fois : \textbf{glisser les fichiers dans la fenêtre} \quad �
 \section{À quoi sert Ramier}
 
 Ramier envoie des fichiers et des dossiers depuis votre ordinateur vers un serveur de dépôt, par
-Internet. La taille ne compte pas : une photo, un film de 80~Go ou un dossier de dix mille
+Internet, et peut recevoir ceux que le serveur propose à ce PC. La taille ne compte pas : une photo, un film de 80~Go ou un dossier de dix mille
 fichiers partent de la même façon.
 
 \begin{securitebox}
@@ -109,6 +109,28 @@ Erreur & Clic droit → \menu{Réessayer} (voir section~\ref{sec:problemes}). \\
 Un clic droit sur une ligne permet aussi d'\menu{Annuler l'envoi} de ce fichier ou de l'afficher
 dans son dossier.
 
+\section{Recevoir des fichiers}
+
+Si le propriétaire du serveur l'a permis pour votre PC, un onglet \menu{Reçus} apparaît. Vous n'avez
+rien à faire : Ramier regarde chaque minute si des fichiers vous attendent et les télécharge.
+
+\capture{../capture_reception-fr.png}
+
+\begin{itemize}
+\item Ils sont rangés dans \fichier{Téléchargements\textbackslash Reçus de Ramier} (modifiable :
+      \menu{Réglages → Dossier des fichiers reçus…}). Rien n'est jamais écrasé.
+\item Votre PC peut être éteint au moment de l'envoi : les fichiers attendent sur le serveur. Une
+      coupure ou une fermeture ne fait rien perdre, la réception reprend où elle en était.
+\item \textbf{Double-clic} sur une ligne : ouvre le dossier du fichier.
+\item \menu{Réglages → Démarrer avec Windows et rester près de l'horloge} : pour recevoir sans
+      ouvrir Ramier. Fermer la fenêtre le laisse alors actif ; pour l'arrêter, clic droit sur son
+      icône → \menu{Quitter}.
+\item Pour ne plus recevoir, décochez \menu{Réglages → Recevoir automatiquement}.
+\end{itemize}
+
+\astuce{C'est toujours votre PC qui va chercher les fichiers : rien n'est ouvert chez vous. Ramier
+n'ouvre et ne lance jamais un fichier reçu ; ouvrez seulement ceux que vous attendiez.}
+
 \section{Coupures, pause et reprise}
 
 \begin{itemize}
@@ -136,7 +158,7 @@ Menu \menu{Réglages} :
 \item \menu{Se connecter avec une invitation…} : remplacer l'accès de ce PC (nouveau serveur, accès
       retiré puis rendu).
 \end{itemize}
-Ces réglages s'appliquent au lancement suivant de Ramier. La langue se choisit dans le menu
+Les deux premiers réglages s'appliquent au lancement suivant de Ramier. La langue se choisit dans le menu
 \menu{Langue}.
 
 \section{Si quelque chose ne va pas}\label{sec:problemes}
@@ -154,6 +176,8 @@ Serveur plein & Prévenez le propriétaire du serveur ; une fois de la place lib
 \menu{Reprendre}. \\
 Fichier illisible & Le fichier a été déplacé, supprimé, ou un autre programme le bloque. Fermez ce
 programme, puis clic droit → \menu{Réessayer}. \\
+Plus assez de place sur ce PC & Libérez de la place (ou changez le dossier des fichiers reçus), puis
+onglet \menu{Reçus} → \menu{Vérifier maintenant}. \\
 Nom de fichier refusé & Le nom contient un caractère interdit ; renommez le fichier et ajoutez-le
 de nouveau. \\
 \bottomrule

@@ -10,14 +10,16 @@ from pathlib import Path
 from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtCore import Qt
 
-from . import __version__
+from . import __version__, arriere_plan
 from . import identite as I
 from .i18n import duree, langue, octets, tr
 from .moteur import ERREUR, MIO, MORCEAU_DEFAUT, PARALLELES_DEFAUT, TERMINE, Moteur
 from .protocole import Client, ErreurReseau, ErreurServeur, nom_du_poste
+from .reception import R_TERMINE, Recepteur
 
 NOM = "Ramier"
 CHOIX_CONNEXIONS = (1, 2, 4, 6, 8, 12, 16)
+FINIS = (TERMINE, R_TERMINE)
 CHOIX_MORCEAUX = (8, 16, 32, 64)
 
 
@@ -80,8 +82,16 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.dossier = Path(dossier)
         self.reglages = QtCore.QSettings("ARP273-ROSE", NOM)
         self.moteur: Moteur | None = None
+        self.recepteur: Recepteur | None = None
+        self.instance = None                # posée par run.py
+        self.plateau: QtWidgets.QSystemTrayIcon | None = None
+        self._quitter = False
+        self._recus_a_annoncer: list = []
+        self._nb_recus = 0
+        self._annonce_jusqua = 0.0
         self.identite = I.charger(self.dossier)
         self._lignes: dict[str, int] = {}
+        self._lignes_recus: dict[str, int] = {}
         self._infos_serveur = ""
         self.setWindowTitle(NOM)
         self.resize(980, 640)
@@ -94,6 +104,8 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.minuteur.start(500)
         if self.identite:
             self._demarrer_moteur()
+        if self._arriere_plan_voulu():
+            self._poser_plateau()
         self._rafraichir()
 
     # ------------------------------------------------------------ construction
@@ -130,22 +142,30 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.zone.b_dossier.clicked.connect(self._choisir_dossier)
         lo.addWidget(self.zone)
 
-        self.table = QtWidgets.QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels([tr("col.fichier"), tr("col.taille"), tr("col.progression"), tr("col.etat")])
-        en = self.table.horizontalHeader()
-        en.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for c, l in ((1, 100), (2, 220), (3, 200)):
-            en.setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.Interactive)
-            self.table.setColumnWidth(c, l)
-        self.table.verticalHeader().hide()
-        self.table.setAlternatingRowColors(True)
-        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table = self._nouvelle_table()
         self.table.customContextMenuRequested.connect(self._menu_ligne)
-        self.table.setAcceptDrops(False)
-        lo.addWidget(self.table, 1)
-
+        self.table_recus = self._nouvelle_table()
+        self.table_recus.cellDoubleClicked.connect(self._montrer_recu)
+        self.onglets = QtWidgets.QTabWidget()
+        self.onglets.addTab(self.table, tr("onglet.envois"))
+        page = QtWidgets.QWidget()
+        lp = QtWidgets.QVBoxLayout(page)
+        lp.setContentsMargins(0, 6, 0, 0)
+        ligne = QtWidgets.QHBoxLayout()
+        self.l_reception = QtWidgets.QLabel()
+        self.l_reception.setObjectName("sous_titre")
+        ligne.addWidget(self.l_reception, 1)
+        self.b_verifier = QtWidgets.QPushButton(tr("recep.verifier"))
+        self.b_verifier.clicked.connect(lambda: self.recepteur and self.recepteur.verifier())
+        ligne.addWidget(self.b_verifier)
+        self.b_ouvrir = QtWidgets.QPushButton(tr("recep.ouvrir"))
+        self.b_ouvrir.clicked.connect(self._ouvrir_reception)
+        ligne.addWidget(self.b_ouvrir)
+        lp.addLayout(ligne)
+        lp.addWidget(self.table_recus, 1)
+        self.onglets.addTab(page, tr("onglet.recus"))
+        lo.addWidget(self.onglets, 1)
+        self._montrer_onglet_recus(False)
         self.barre = QtWidgets.QProgressBar()
         self.barre.setRange(0, 1000)
         self.barre.setTextVisible(False)
@@ -165,6 +185,23 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.setCentralWidget(centre)
         self.setAcceptDrops(True)
 
+    @staticmethod
+    def _nouvelle_table() -> QtWidgets.QTableWidget:
+        table = QtWidgets.QTableWidget(0, 4)
+        table.setHorizontalHeaderLabels([tr("col.fichier"), tr("col.taille"), tr("col.progression"), tr("col.etat")])
+        en = table.horizontalHeader()
+        en.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        for c, l in ((1, 100), (2, 220), (3, 200)):
+            en.setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.Interactive)
+            table.setColumnWidth(c, l)
+        table.verticalHeader().hide()
+        table.setAlternatingRowColors(True)
+        table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        table.setAcceptDrops(False)
+        return table
+
     # la fenêtre entière accepte aussi le dépôt (pas seulement la zone)
     def dragEnterEvent(self, ev):
         if ev.mimeData().hasUrls():
@@ -180,7 +217,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         m.addAction(tr("bouton.fichiers"), self._choisir_fichiers).setShortcut("Ctrl+O")
         m.addAction(tr("bouton.dossier"), self._choisir_dossier).setShortcut("Ctrl+D")
         m.addSeparator()
-        m.addAction(tr("menu.quitter"), self.close).setShortcut("Ctrl+Q")
+        m.addAction(tr("menu.quitter"), self.quitter).setShortcut("Ctrl+Q")
 
         r = self.menuBar().addMenu(tr("menu.reglages"))
         sous = r.addMenu(tr("menu.connexions"))
@@ -201,6 +238,17 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             a.setChecked(n == actuel)
             groupe.addAction(a)
             a.triggered.connect(lambda _=False, v=n: self._regler("morceau_mio", v))
+        r.addSeparator()
+        self.act_recevoir = r.addAction(tr("menu.recevoir"))
+        self.act_recevoir.setCheckable(True)
+        self.act_recevoir.setChecked(self.reglages.value("recevoir", True, type=bool))
+        self.act_recevoir.toggled.connect(self._basculer_reception)
+        r.addAction(tr("menu.dossier_reception"), self._choisir_reception)
+        if arriere_plan.disponible():
+            self.act_arriere_plan = r.addAction(tr("menu.arriere_plan"))
+            self.act_arriere_plan.setCheckable(True)
+            self.act_arriere_plan.setChecked(self._arriere_plan_voulu())
+            self.act_arriere_plan.toggled.connect(self._basculer_arriere_plan)
         r.addSeparator()
         r.addAction(tr("menu.invitation"), self.demander_invitation)
 
@@ -233,6 +281,8 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
     # ------------------------------------------------------------ moteur
     @property
     def en_cours(self) -> bool:
+        if self.recepteur is not None and self.recepteur.en_cours:
+            return True
         if self.moteur is None:
             return False
         b = self.moteur.bilan()
@@ -245,6 +295,11 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.moteur = Moteur(client, self.dossier, paralleles=paralleles, morceau=morceau,
                              rappel=lambda e, t=None, **k: self._evenement.emit(e, t, k))
         self.moteur.demarrer()
+        self.recepteur = Recepteur(Client(self.identite.serveur, self.identite), self.dossier,
+                                   self._dossier_reception(), paralleles=min(8, paralleles),
+                                   actif=self.act_recevoir.isChecked(),
+                                   rappel=lambda e, t=None, **k: self._evenement.emit(e, t, k))
+        self.recepteur.demarrer()
         self._verifier_connexion()
 
     def _verifier_connexion(self):
@@ -283,6 +338,129 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
                 QtWidgets.QApplication.alert(self)
                 self._verifier_connexion()
 
+        elif nature == "reception_autorisee":
+            self._montrer_onglet_recus(self.recepteur.autorise)
+        elif nature == "recu":
+            if not self._recus_a_annoncer:          # une annonce pour toute une rafale
+                QtCore.QTimer.singleShot(3000, self._annoncer_recus)
+            self._recus_a_annoncer.append(tache)
+
+    # ------------------------------------------------------------ réception
+    def _montrer_onglet_recus(self, oui: bool):
+        self.onglets.setTabVisible(1, oui)
+        self.onglets.tabBar().setVisible(oui)
+
+    def _dossier_reception(self) -> Path:
+        choisi = self.reglages.value("dossier_reception", "", type=str)
+        if choisi:
+            return Path(choisi)
+        base = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.StandardLocation.DownloadLocation)
+        dossier = Path(base or Path.home()) / tr("recep.nom_dossier")
+        # retenu : changer de langue ne doit pas changer de dossier
+        self.reglages.setValue("dossier_reception", str(dossier))
+        return dossier
+
+    def _choisir_reception(self):
+        if self.recepteur and self.recepteur.en_cours:
+            QtWidgets.QMessageBox.information(self, NOM, tr("menu.dossier_occupe"))
+            return
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, tr("menu.dossier_reception"),
+                                                       str(self._dossier_reception().parent))
+        if d:
+            self.reglages.setValue("dossier_reception", d)
+            if self.recepteur:
+                self.recepteur.changer_destination(Path(d))
+            self._rafraichir()
+
+    def _basculer_reception(self, oui: bool):
+        self.reglages.setValue("recevoir", bool(oui))
+        if self.recepteur:
+            self.recepteur.activer(bool(oui))
+        self._rafraichir()
+
+    def _ouvrir_reception(self):
+        d = self._dossier_reception()
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(d)))
+
+    def _montrer_recu(self, ligne: int, _colonne: int):
+        """Double-clic : ouvre le DOSSIER du fichier reçu, jamais le fichier."""
+        ident = self.table_recus.item(ligne, 0).data(Qt.ItemDataRole.UserRole)
+        r = self.recepteur.receptions.get(ident) if self.recepteur else None
+        if r and r.chemin_final:
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(Path(r.chemin_final).parent)))
+
+    def _annoncer_recus(self):
+        recus, self._recus_a_annoncer = self._recus_a_annoncer, []
+        if not recus:
+            return
+        texte = (tr("recep.arrive", nom=Path(recus[0].chemin_final).name) if len(recus) == 1
+                 else tr("recep.arrives", n=len(recus)))
+        if self.plateau:
+            self.plateau.showMessage(NOM, texte)
+        self._annoncer(texte)
+        QtWidgets.QApplication.alert(self)
+
+    # ------------------------------------------------------------ arrière-plan
+    def _arriere_plan_voulu(self) -> bool:
+        return arriere_plan.disponible() and self.reglages.value("arriere_plan", False, type=bool)
+
+    def _basculer_arriere_plan(self, oui: bool):
+        if not arriere_plan.definir_demarrage(bool(oui)):
+            QtWidgets.QMessageBox.warning(self, NOM, tr("menu.arriere_plan.echec"))
+            self.act_arriere_plan.blockSignals(True)
+            self.act_arriere_plan.setChecked(not oui)
+            self.act_arriere_plan.blockSignals(False)
+            return
+        self.reglages.setValue("arriere_plan", bool(oui))
+        if oui:
+            self._poser_plateau()
+            QtWidgets.QMessageBox.information(self, NOM, tr("menu.arriere_plan.ok"))
+        elif self.plateau:
+            self.plateau.hide()
+            self.plateau = None
+            QtWidgets.QApplication.setQuitOnLastWindowClosed(True)
+
+    def _poser_plateau(self):
+        if self.plateau or not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        logo = Path(__file__).resolve().parent.parent / "logo.png"
+        self.plateau = QtWidgets.QSystemTrayIcon(QtGui.QIcon(str(logo)), self)
+        self.plateau.setToolTip(NOM)
+        menu = QtWidgets.QMenu(self)
+        menu.addAction(tr("tray.ouvrir"), self.montrer)
+        menu.addAction(tr("recep.ouvrir"), self._ouvrir_reception)
+        menu.addSeparator()
+        menu.addAction(tr("menu.quitter"), self.quitter)
+        self.plateau.setContextMenu(menu)
+        self.plateau.activated.connect(
+            lambda r: self.montrer() if r != QtWidgets.QSystemTrayIcon.ActivationReason.Context else None)
+        self.plateau.messageClicked.connect(self._ouvrir_reception)
+        self.plateau.show()
+        QtWidgets.QApplication.setQuitOnLastWindowClosed(False)
+
+    def montrer(self, fichiers=None):
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if fichiers:
+            self.ajouter(fichiers)
+
+    def quitter(self):
+        self._quitter = True
+        if self.close():
+            QtWidgets.QApplication.quit()
+        self._quitter = False
+
+    def _annoncer(self, texte: str, secondes: float = 6.0):
+        """Message bref en bas : le rafraîchissement ne l'efface pas avant."""
+        self._annonce_jusqua = time.monotonic() + secondes
+        self.statusBar().showMessage(texte)
+
     def _montrer_bandeau(self, texte: str):
         self.bandeau.setText(texte)
         self.bandeau.show()
@@ -293,7 +471,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
             if not self.demander_invitation():
                 return
         n, taille = self.moteur.ajouter(chemins)
-        self.statusBar().showMessage(tr("ajout.fait", n=n, taille=octets(taille)) if n else tr("ajout.rien"), 8000)
+        self._annoncer(tr("ajout.fait", n=n, taille=octets(taille)) if n else tr("ajout.rien"))
         self._rafraichir()
 
     def _choisir_fichiers(self):
@@ -372,6 +550,8 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         else:
             self.moteur.client = Client(self.identite.serveur, self.identite)
             self.moteur.debloquer()
+            self.recepteur.client = Client(self.identite.serveur, self.identite)
+            self.recepteur.verifier()
             self._verifier_connexion()
         QtWidgets.QMessageBox.information(self, NOM, tr("invit.ok"))
         return True
@@ -388,7 +568,8 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
                       for t in self.moteur.taches]
         b = self.moteur.bilan()
         vitesse = self.moteur.vitesse()
-        self._remplir(taches)
+        self._lignes = self._remplir(self.table, self._lignes, taches)
+        self._rafraichir_recus()
         self.barre.setValue(int(1000 * b["fait"] / b["total"]) if b["total"] else 0)
         if not b["fichiers"]:
             texte = tr("bilan.vide")
@@ -406,45 +587,58 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
         self.resume.setText(texte)
         if b["hors_ligne"] and not b["pause"]:
             self.statusBar().showMessage(tr("etat.hors_ligne", s=int(b["attente"]) + 1))
-        elif self._infos_serveur:
+        elif self._infos_serveur and time.monotonic() > self._annonce_jusqua:
             self.statusBar().showMessage(self._infos_serveur)
         self.b_pause.setEnabled(b["actif"] or b["pause"])
         self.b_pause.setText(tr("bouton.reprendre") if b["pause"] else tr("bouton.pause"))
-        self.b_nettoyer.setEnabled(b["termines"] > 0)
+        self.b_nettoyer.setEnabled(b["termines"] > 0 or self._nb_recus > 0)
         if not b["bloque"] and self.bandeau.isVisible() and not b["pause"]:
             self.bandeau.hide()
 
-    def _remplir(self, taches):
+    def _rafraichir_recus(self):
+        with self.recepteur.verrou:
+            recus = [(r.ident, r.chemin, r.taille, r.confirmes, r.etat, r.erreur, "")
+                     for r in self.recepteur.receptions.values()]
+        self._nb_recus = sum(x[4] == R_TERMINE for x in recus)
+        self._lignes_recus = self._remplir(self.table_recus, self._lignes_recus, recus)
+        self.l_reception.setText(tr("recep.dossier", dossier=self.recepteur.destination) if self.recepteur.actif
+                                 else tr("recep.suspendue"))
+        titre = tr("onglet.recus") + (f" ({len(recus)})" if recus else "")
+        if self.onglets.tabText(1) != titre:
+            self.onglets.setTabText(1, titre)
+
+    def _remplir(self, table, lignes, taches) -> dict:
         idents = [t[0] for t in taches]
-        if idents != list(self._lignes):
-            self.table.setRowCount(len(taches))
-            self._lignes = {ident: i for i, ident in enumerate(idents)}
+        if idents != list(lignes):
+            table.setRowCount(len(taches))
+            lignes = {ident: i for i, ident in enumerate(idents)}
             for i, (ident, dest, taille, *_rest) in enumerate(taches):
                 item = QtWidgets.QTableWidgetItem(dest)
                 item.setData(Qt.ItemDataRole.UserRole, ident)
                 item.setToolTip(dest)
-                self.table.setItem(i, 0, item)
+                table.setItem(i, 0, item)
                 t = QtWidgets.QTableWidgetItem(octets(taille))
                 t.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                self.table.setItem(i, 1, t)
+                table.setItem(i, 1, t)
                 barre = QtWidgets.QProgressBar()
                 barre.setRange(0, 1000)
                 barre.setTextVisible(True)
-                self.table.setCellWidget(i, 2, barre)
-                self.table.setItem(i, 3, QtWidgets.QTableWidgetItem())
+                table.setCellWidget(i, 2, barre)
+                table.setItem(i, 3, QtWidgets.QTableWidgetItem())
         for i, (ident, dest, taille, confirmes, etat, erreur, final) in enumerate(taches):
-            barre = self.table.cellWidget(i, 2)
-            fait = taille if etat == TERMINE else confirmes
-            barre.setValue(1000 if not taille and etat == TERMINE else int(1000 * fait / taille) if taille else 0)
-            barre.setFormat(f"{100 * fait / taille:.0f} %" if taille else ("100 %" if etat == TERMINE else ""))
+            barre = table.cellWidget(i, 2)
+            fait = taille if etat in FINIS else confirmes
+            barre.setValue(1000 if not taille and etat in FINIS else int(1000 * fait / taille) if taille else 0)
+            barre.setFormat(f"{100 * fait / taille:.0f} %" if taille else ("100 %" if etat in FINIS else ""))
             texte = tr(erreur) if etat == ERREUR and erreur else tr("etat." + etat)
-            cellule = self.table.item(i, 3)
+            cellule = table.item(i, 3)
             if cellule.text() != texte:
                 cellule.setText(texte)
                 cellule.setForeground(QtGui.QColor("#B3261E" if etat == ERREUR else
-                                                   "#2E8B6E" if etat == TERMINE else "#22272E"))
-            if etat == TERMINE and final and final != dest:
-                self.table.item(i, 0).setToolTip(f"{dest} → {final}")
+                                                   "#2E8B6E" if etat in FINIS else "#22272E"))
+            if etat in FINIS and final and final != dest:
+                table.item(i, 0).setToolTip(f"{dest} → {final}")
+        return lignes
 
     def _menu_ligne(self, pos):
         ligne = self.table.rowAt(pos.y())
@@ -477,6 +671,7 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
     def _nettoyer(self):
         if self.moteur:
             self.moteur.retirer_terminees()
+            self.recepteur.retirer_terminees()
             self._rafraichir()
 
     def _regler(self, cle: str, valeur: int):
@@ -498,13 +693,24 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------ fermeture
     def closeEvent(self, ev):
+        if self.plateau and not self._quitter:
+            ev.ignore()
+            self.hide()
+            return
         if self.en_cours:
             if not self._question(tr("quitter.en_cours")):
                 ev.ignore()
                 return
+        self._arreter_moteurs()
+        if self.plateau:
+            self.plateau.hide()
+        super().closeEvent(ev)
+
+    def _arreter_moteurs(self):
+        if self.recepteur:
+            self.recepteur.arreter(attendre=3.0)
         if self.moteur:
             self.moteur.arreter(attendre=3.0)
-        super().closeEvent(ev)
 
     # ------------------------------------------------------------ aide
     def _ouvrir_manuel(self):
@@ -652,8 +858,9 @@ class FenetrePrincipale(QtWidgets.QMainWindow):
                                               tr("maj.verrou") if verrou else tr("maj.echec", erreur=texte))
                 return
             QtWidgets.QMessageBox.information(self, tr("maj.titre"), tr("maj.redemarre"))
-            if self.moteur:
-                self.moteur.arreter(attendre=3.0)
+            self._arreter_moteurs()
+            if self.instance:       # sinon la nouvelle version nous réveillerait au lieu de démarrer
+                self.instance.fermer()
             try:
                 updater.restart()
             finally:

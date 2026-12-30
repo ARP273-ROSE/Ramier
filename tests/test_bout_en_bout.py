@@ -38,13 +38,16 @@ class Serveur:
     def __init__(self, tmp: Path):
         self.depot, self.etat = tmp / "depot", tmp / "etat"
         self.depot.mkdir()
+        self.boite = tmp / "boite"
+        self.boite.mkdir()
         self.port = port_libre()
         self.url = f"http://127.0.0.1:{self.port}"
         self.p = None
 
     def demarrer(self):
         env = dict(os.environ, RAMIER_DEPOT=str(self.depot), RAMIER_ETAT=str(self.etat),
-                   RAMIER_ECOUTE=f"127.0.0.1:{self.port}", RAMIER_URL_PUBLIQUE=self.url)
+                   RAMIER_ECOUTE=f"127.0.0.1:{self.port}", RAMIER_URL_PUBLIQUE=self.url,
+                   RAMIER_BOITE=str(self.boite))
         # journal dans un fichier : un tuyau jamais lu se remplit et bloque le serveur
         self.journal = open(self.etat.parent / "serveur.log", "ab")
         self.p = subprocess.Popen([str(BINAIRE), "serveur"], env=env, stdout=self.journal, stderr=subprocess.STDOUT)
@@ -60,8 +63,8 @@ class Serveur:
         self.p.kill()
         self.p.wait()
 
-    def inviter(self) -> str:
-        sortie = subprocess.run([str(BINAIRE), "inviter", "essai", "1h"], capture_output=True, text=True, check=True).stdout
+    def inviter(self, *options) -> str:
+        sortie = subprocess.run([str(BINAIRE), "inviter", "essai", "1h", *options], capture_output=True, text=True, check=True).stdout
         return [ligne.strip() for ligne in sortie.splitlines() if ligne.strip().startswith("http")][0]
 
 
@@ -73,8 +76,8 @@ def serveur(tmp_path):
     s.arreter()
 
 
-def appairer(serveur, dossier):
-    base, code = I.lire_invitation(serveur.inviter())
+def appairer(serveur, dossier, *options):
+    base, code = I.lire_invitation(serveur.inviter(*options))
     cle, pub = I.nouvelle_cle()
     appareil = Client(base).appairer(code, "essai", pub)
     ident = I.Identite(base, appareil, cle)
@@ -215,3 +218,28 @@ def test_appareil_revoque(serveur, tmp_path):
     m.arreter()
     assert m.bilan()["bloque"] == "identite"
     assert not (serveur.depot / "a.txt").exists()
+
+
+def test_reception_avec_coupure(serveur, tmp_path):
+    """Boîte d'envoi → PC, le serveur mourant en route ; le fichier attend 20 s
+    (peut-être encore en cours de copie) avant d'être proposé."""
+    from ramier.reception import Recepteur
+    fichiers = fabriquer(serveur.boite)
+    ident = appairer(serveur, tmp_path, "reception")
+    r = Recepteur(Client(ident.serveur, ident, delai=5), tmp_path, tmp_path / "recus", periode=1)
+    r.demarrer()
+    fin = time.monotonic() + 60
+    while not any(x.confirmes for x in r.receptions.values()) and time.monotonic() < fin:
+        time.sleep(0.005)
+    serveur.arreter()
+    time.sleep(0.5)
+    serveur.demarrer()
+    def accuses():
+        return subprocess.run([str(BINAIRE), "boite"], capture_output=True, text=True).stdout.count("récupéré le")
+    while accuses() < len(fichiers) and time.monotonic() < fin:
+        time.sleep(0.2)
+    r.arreter()
+    assert accuses() == len(fichiers)
+    for rel, data in fichiers.items():
+        assert (tmp_path / "recus" / rel).read_bytes() == data, rel
+    assert sum(p.is_file() for p in (tmp_path / "recus").rglob("*")) == len(fichiers)

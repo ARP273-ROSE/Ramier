@@ -20,6 +20,7 @@ installer_out/
 # donnees de Ramier lancees depuis les sources
 identite.json
 journal.json
+recus.json
 historique.log
 ramier-erreur.log
 __pycache__/

@@ -151,16 +151,23 @@ def main() -> int:
     ap.add_argument("--lang", choices=["fr", "en"], help="interface language / langue")
     from ramier import __version__
     ap.add_argument("--version", action="version", version=f"Ramier {__version__}")
+    ap.add_argument("--discret", action="store_true",
+                    help="start near the clock, no window / démarrer près de l'horloge, sans fenêtre")
     ap.add_argument("fichiers", nargs="*", help="files or folders to send / fichiers ou dossiers à envoyer")
     args = ap.parse_args()
     definir_langue(args.lang)
 
     _demarrer_rapports()
     from PyQt6 import QtCore, QtGui, QtWidgets
+    from ramier.arriere_plan import InstanceUnique
     from ramier.fenetre import FenetrePrincipale
 
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName(NOM)
+    instance = InstanceUnique(_dossier_donnees())
+    if instance.deja_lancee(args.fichiers):     # l'autre fenêtre se montre et prend les fichiers
+        return 0
+    instance.ecouter()
     if not args.lang:
         choix = QtCore.QSettings("ARP273-ROSE", NOM).value("langue", "auto", type=str)
         definir_langue(choix if choix in ("fr", "en") else None)
@@ -183,13 +190,19 @@ def main() -> int:
         app.setWindowIcon(QtGui.QIcon(str(icone)))
 
     win = FenetrePrincipale(_dossier_donnees())
-    win.show()
+    win.instance = instance
+    instance.demande.connect(win.montrer)
+    # sans icône près de l'horloge ou sans accès, une fenêtre cachée serait introuvable
+    discret = args.discret and win.plateau is not None and win.identite is not None
+    if not discret:
+        win.show()
     if win.identite is None:
         QtCore.QTimer.singleShot(300, win.demander_invitation)
     if args.fichiers:
         QtCore.QTimer.singleShot(500, lambda: win.ajouter(args.fichiers))
 
-    QtCore.QTimer.singleShot(1200, lambda: _demander_accord(win))
+    if not discret:                 # aucune question à l'ouverture de session
+        QtCore.QTimer.singleShot(1200, lambda: _demander_accord(win))
     try:
         import updater
         if updater.is_packaged():

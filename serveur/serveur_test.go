@@ -60,7 +60,7 @@ func (b *banc) redemarrer() {
 }
 
 func (b *banc) appairer() {
-	code, err := b.s.creerInvitation("test", time.Hour)
+	code, err := b.s.creerInvitation("test", time.Hour, false)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestSecurite(t *testing.T) {
 
 func TestInvitationUsageUnique(t *testing.T) {
 	b := nouveauBanc(t)
-	code, _ := b.s.creerInvitation("x", time.Hour)
+	code, _ := b.s.creerInvitation("x", time.Hour, false)
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	essai := func(c string) int {
 		corps, _ := json.Marshal(map[string]string{"code": c, "nom": "p", "cle": base64.StdEncoding.EncodeToString(pub)})
@@ -315,7 +315,7 @@ func TestInvitationUsageUnique(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		essai("FAUX0-FAUX0-FAUX0-FAUX0-FAUX0")
 	}
-	code2, _ := b.s.creerInvitation("y", time.Hour)
+	code2, _ := b.s.creerInvitation("y", time.Hour, false)
 	if essai(code2) != 429 {
 		t.Fatal("pas de limite après des échecs répétés")
 	}

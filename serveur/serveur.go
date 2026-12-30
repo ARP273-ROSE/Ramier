@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	version         = "1.0.0"
+	version         = "1.1.0"
 	morceauMin      = 1 << 20  // 1 Mio
 	morceauMax      = 64 << 20 // 64 Mio (Cloudflare refuse > 100 Mo par requête)
 	maxMorceaux     = 1 << 22  // 4 M morceaux
@@ -40,6 +40,7 @@ type Serveur struct {
 	etat            *Etat
 	depot           *os.Root
 	depotChemin     string
+	boite           *Boite // nil : pas de boîte d'envoi
 	journal         *log.Logger
 	nonces          *nonces
 	echecsSignature *limiteur
@@ -85,6 +86,9 @@ func (s *Serveur) Routes() http.Handler {
 	m.HandleFunc("PUT /v1/envois/{id}/{n}", s.recevoirMorceau)
 	m.HandleFunc("POST /v1/envois/{id}/fin", s.terminer)
 	m.HandleFunc("DELETE /v1/envois/{id}", s.annuler)
+	m.HandleFunc("GET /v1/boite", s.listerBoite)
+	m.HandleFunc("GET /v1/boite/{id}/{n}", s.envoyerMorceau)
+	m.HandleFunc("POST /v1/boite/{id}/recu", s.accuser)
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { erreur(w, 404, "introuvable") })
 	return m
 }
@@ -155,7 +159,7 @@ func (s *Serveur) appairer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inv.Utilisee = true
-	a := &Appareil{ID: nouvelID(), Nom: nom, Cle: cle, Cree: time.Now().UTC(), VuLe: time.Now().UTC(), Invitation: inv.Libelle}
+	a := &Appareil{ID: nouvelID(), Nom: nom, Cle: cle, Cree: time.Now().UTC(), VuLe: time.Now().UTC(), Invitation: inv.Libelle, Reception: inv.Reception}
 	s.etat.app[a.ID] = a
 	err1 := s.etat.sauverInvitations()
 	err2 := s.etat.sauverAppareils()
@@ -526,6 +530,7 @@ func (s *Serveur) supprimer(e *Envoi) {
 
 // ménage : envois abandonnés, fichiers partiels orphelins
 func (s *Serveur) menage() {
+	s.menageAccuses()
 	s.etat.mu.Lock()
 	var vieux []*Envoi
 	connus := map[string]bool{}
@@ -552,7 +557,7 @@ func (s *Serveur) menage() {
 	}
 }
 
-func (s *Serveur) creerInvitation(libelle string, duree time.Duration) (string, error) {
+func (s *Serveur) creerInvitation(libelle string, duree time.Duration, reception bool) (string, error) {
 	code := nouveauCode()
 	s.etat.mu.Lock()
 	defer s.etat.mu.Unlock()
@@ -562,7 +567,7 @@ func (s *Serveur) creerInvitation(libelle string, duree time.Duration) (string, 
 		}
 	}
 	s.etat.inv[empreinteCode(code)] = &Invitation{Empreinte: empreinteCode(code), Libelle: libelle,
-		Expire: time.Now().Add(duree).UTC()}
+		Expire: time.Now().Add(duree).UTC(), Reception: reception}
 	if err := s.etat.sauverInvitations(); err != nil {
 		return "", err
 	}

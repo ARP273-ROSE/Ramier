@@ -3,6 +3,7 @@
 Faux serveur en mémoire (celui des tests), ralenti pour montrer un envoi en
 cours ; fichiers d'exemple fictifs créés dans un dossier jetable.
 """
+import hashlib
 import os
 import sys
 import tempfile
@@ -18,8 +19,10 @@ from PyQt6 import QtCore, QtWidgets  # noqa: E402
 
 from ramier import fenetre, style  # noqa: E402
 from ramier import identite as I  # noqa: E402
-from ramier.i18n import definir_langue  # noqa: E402
+from ramier.i18n import definir_langue, tr  # noqa: E402
+from ramier import reception  # noqa: E402
 from test_moteur import FauxServeur  # noqa: E402
+from test_reception import FausseBoite  # noqa: E402
 
 MIO = 1 << 20
 
@@ -75,6 +78,7 @@ def main():
         I.enregistrer(tmp, I.Identite("https://depot.exemple.org", "d" * 32, cle))
         srv = FauxServeur()
         srv.moi = lambda: {"libre": 7_400_000_000_000}
+        srv.boite = lambda: {"recoit": False, "fichiers": []}
         lent = srv.morceau
         srv.morceau = lambda *a: (time.sleep(0.9), lent(*a))[1]
         fenetre.Client = lambda *a, **k: srv
@@ -90,6 +94,40 @@ def main():
         attendre(app, 0.8)
         w.grab().save(str(ICI / f"capture_fini-{lg}.png"))
         w.moteur.arreter()
+        w.close()
+
+        # 3. réception
+        boite = FausseBoite({"Photos de Noël/IMG_3107.jpg": b"x" * 5_200_000,
+                             "Photos de Noël/IMG_3108.jpg": b"y" * 6_100_000,
+                             "Film de famille.mkv": b"z" * 80_000_000})
+        boite.moi = srv.moi
+        morceau = 2_000_000
+        boite.boite = lambda: {"recoit": True, "morceau": morceau, "fichiers": [
+            {"id": i, "chemin": c, "taille": len(d), "modifie": 1_700_000_000}
+            for i, (c, d) in boite.fichiers.items() if i not in boite.accuses]}
+
+        def servir(ident, n):
+            time.sleep(0.45)
+            d = boite.fichiers[ident][1][n * morceau:(n + 1) * morceau]
+            return d, hashlib.sha256(d).hexdigest()
+
+        boite.morceau_boite = servir
+        fenetre.Client = lambda *a, **k: boite
+        fenetre.FenetrePrincipale._dossier_reception = lambda self, t=tmp: t / "recus"
+        reception.MARGE_DISQUE = 0
+        w = fenetre.FenetrePrincipale(tmp)
+        w.resize(1000, 640)
+        w.show()
+        w.onglets.setCurrentIndex(1)
+        attendre(app, 2.6)
+        w.onglets.setCurrentIndex(1)
+        nom = {"fr": "Reçus de Ramier", "en": "Received by Ramier"}[lg]
+        w.minuteur.stop()
+        w._rafraichir()
+        w.l_reception.setText(tr("recep.dossier", dossier="D:\\" + nom))
+        w.grab().save(str(ICI / f"capture_reception-{lg}.png"))
+        w._arreter_moteurs()
+        w.recepteur = w.moteur = None
         w.close()
         print(lg, "ok")
 

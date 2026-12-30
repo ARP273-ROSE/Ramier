@@ -26,6 +26,7 @@ type Appareil struct {
 	VuLe       time.Time `json:"vu_le"`
 	Revoque    bool      `json:"revoque"`
 	Invitation string    `json:"invitation"` // libellé de l'invitation utilisée
+	Reception  bool      `json:"reception"`  // peut récupérer les fichiers de la boîte d'envoi
 }
 
 type Invitation struct {
@@ -33,6 +34,7 @@ type Invitation struct {
 	Libelle   string    `json:"libelle"`
 	Expire    time.Time `json:"expire"`
 	Utilisee  bool      `json:"utilisee"`
+	Reception bool      `json:"reception"`
 }
 
 type Envoi struct {
@@ -71,6 +73,7 @@ type Etat struct {
 	app     map[string]*Appareil
 	inv     map[string]*Invitation
 	envois  map[string]*Envoi
+	accuses map[string]map[string]accuse // appareil → id de fichier → accusé
 }
 
 func ecrireAtomique(chemin string, v any) error {
@@ -118,12 +121,16 @@ func ouvrirEtat(dossier string) (*Etat, error) {
 	if err := os.MkdirAll(filepath.Join(dossier, "envois"), 0o700); err != nil {
 		return nil, err
 	}
-	e := &Etat{dossier: dossier, app: map[string]*Appareil{}, inv: map[string]*Invitation{}, envois: map[string]*Envoi{}}
+	e := &Etat{dossier: dossier, app: map[string]*Appareil{}, inv: map[string]*Invitation{}, envois: map[string]*Envoi{},
+		accuses: map[string]map[string]accuse{}}
 	if err := lireJSON(filepath.Join(dossier, "appareils.json"), &e.app); err != nil {
 		return nil, fmt.Errorf("appareils.json : %w", err)
 	}
 	if err := lireJSON(filepath.Join(dossier, "invitations.json"), &e.inv); err != nil {
 		return nil, fmt.Errorf("invitations.json : %w", err)
+	}
+	if err := lireJSON(filepath.Join(dossier, "accuses.json"), &e.accuses); err != nil {
+		return nil, fmt.Errorf("accuses.json : %w", err)
 	}
 	liste, err := os.ReadDir(filepath.Join(dossier, "envois"))
 	if err != nil {

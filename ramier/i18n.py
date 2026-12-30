@@ -104,15 +104,15 @@ def duree(secondes: float) -> str:
 
 TEXTES: dict[str, dict[str, str]] = {
     # ---- fenêtre
-    "app.sous_titre": {"fr": "Envoyer des fichiers de toute taille vers le serveur, en toute sécurité.",
-                       "en": "Send files of any size to the server, securely."},
+    "app.sous_titre": {"fr": "Envoyer et recevoir des fichiers de toute taille, en toute sécurité.",
+                       "en": "Send and receive files of any size, securely."},
     "zone.deposer": {"fr": "Glissez ici des fichiers ou des dossiers", "en": "Drop files or folders here"},
     "zone.ou": {"fr": "ou", "en": "or"},
     "bouton.fichiers": {"fr": "Ajouter des fichiers…", "en": "Add files…"},
     "bouton.dossier": {"fr": "Ajouter un dossier…", "en": "Add a folder…"},
     "bouton.pause": {"fr": "Mettre en pause", "en": "Pause"},
     "bouton.reprendre": {"fr": "Reprendre", "en": "Resume"},
-    "bouton.nettoyer": {"fr": "Retirer les fichiers envoyés", "en": "Clear sent files"},
+    "bouton.nettoyer": {"fr": "Retirer les lignes terminées", "en": "Clear finished lines"},
     "col.fichier": {"fr": "Fichier", "en": "File"},
     "col.taille": {"fr": "Taille", "en": "Size"},
     "col.progression": {"fr": "Progression", "en": "Progress"},
@@ -124,10 +124,39 @@ TEXTES: dict[str, dict[str, str]] = {
     "etat.termine": {"fr": "Envoyé ✓", "en": "Sent ✓"},
     "etat.erreur": {"fr": "Erreur", "en": "Error"},
     "etat.annule": {"fr": "Annulé", "en": "Cancelled"},
+    # ---- réception
+    "onglet.envois": {"fr": "Envois", "en": "Sent"},
+    "onglet.recus": {"fr": "Reçus", "en": "Received"},
+    "etat.reception": {"fr": "Réception", "en": "Receiving"},
+    "etat.recu": {"fr": "Reçu ✓", "en": "Received ✓"},
+    "recep.dossier": {"fr": "Rangés dans : {dossier}", "en": "Saved in: {dossier}"},
+    "recep.nom_dossier": {"fr": "Reçus de Ramier", "en": "Received by Ramier"},
+    "recep.ouvrir": {"fr": "Ouvrir le dossier", "en": "Open folder"},
+    "recep.verifier": {"fr": "Vérifier maintenant", "en": "Check now"},
+    "recep.arrive": {"fr": "Fichier reçu : {nom}", "en": "File received: {nom}"},
+    "recep.arrives": {"fr": "{n} fichiers reçus", "en": "{n} files received"},
+    "recep.suspendue": {"fr": "Réception automatique désactivée (menu Réglages).",
+                        "en": "Automatic receiving is off (Settings menu)."},
+    "menu.recevoir": {"fr": "Recevoir automatiquement", "en": "Receive automatically"},
+    "menu.dossier_reception": {"fr": "Dossier des fichiers reçus…", "en": "Folder for received files…"},
+    "menu.dossier_occupe": {"fr": "Une réception est en cours : changez de dossier quand elle sera finie.",
+                            "en": "Files are being received: change the folder once this is finished."},
+    "menu.arriere_plan": {"fr": "Démarrer avec Windows et rester près de l'horloge",
+                          "en": "Start with Windows and stay near the clock"},
+    "menu.arriere_plan.ok": {"fr": "Ramier démarrera avec Windows. Fermer la fenêtre le laissera actif près de "
+                                   "l'horloge ; pour l'arrêter : clic droit sur son icône → Quitter.",
+                             "en": "Ramier will start with Windows. Closing the window keeps it running near "
+                                   "the clock; to stop it: right-click its icon → Quit."},
+    "menu.arriere_plan.echec": {"fr": "Windows a refusé ce réglage.", "en": "Windows refused this setting."},
+    "tray.ouvrir": {"fr": "Ouvrir Ramier", "en": "Open Ramier"},
+    "err.chemin_recu": {"fr": "Nom de fichier refusé", "en": "File name refused"},
+    "err.pc_plein": {"fr": "Plus assez de place sur ce PC", "en": "Not enough space on this PC"},
+    "err.ecriture": {"fr": "Écriture impossible dans le dossier de réception",
+                     "en": "Cannot write to the receiving folder"},
     "menu.annuler": {"fr": "Annuler l'envoi", "en": "Cancel sending"},
     "menu.relancer": {"fr": "Réessayer", "en": "Retry"},
     "menu.montrer": {"fr": "Afficher dans le dossier", "en": "Show in folder"},
-    "bilan.vide": {"fr": "Aucun fichier en cours.", "en": "No file in progress."},
+    "bilan.vide": {"fr": "Aucun envoi en cours.", "en": "Nothing being sent."},
     "bilan.progres": {"fr": "{fait} sur {total} — {vitesse}/s — reste environ {reste}",
                       "en": "{fait} of {total} — {vitesse}/s — about {reste} left"},
     "bilan.progres_sans_vitesse": {"fr": "{fait} sur {total}", "en": "{fait} of {total}"},
@@ -200,15 +229,15 @@ TEXTES: dict[str, dict[str, str]] = {
     "menu.signaler": {"fr": "Signaler un problème…", "en": "Report a problem…"},
     "menu.rapports_auto": {"fr": "Envoi automatique des rapports d'incident", "en": "Send error reports automatically"},
     "menu.a_propos": {"fr": "À propos", "en": "About"},
-    "a_propos.texte": {"fr": "<b>Ramier {version}</b><br>Envoi de fichiers de toute taille vers un serveur de dépôt.<br><br>"
+    "a_propos.texte": {"fr": "<b>Ramier {version}</b><br>Envoi et réception de fichiers de toute taille par un serveur de dépôt.<br><br>"
                              "Chaque PC a sa propre clé (créée ici, jamais transmise) ; chaque morceau est vérifié "
                              "à l'arrivée, chaque fichier aussi.",
-                       "en": "<b>Ramier {version}</b><br>Sending files of any size to a drop server.<br><br>"
+                       "en": "<b>Ramier {version}</b><br>Sending and receiving files of any size through a drop server.<br><br>"
                              "Each PC has its own key (created here, never sent); every chunk is checked "
                              "on arrival, every file too."},
     "manuel.absent": {"fr": "Le manuel est introuvable dans le dossier du programme.",
                       "en": "The user guide cannot be found in the program folder."},
-    "quitter.en_cours": {"fr": "Des envois sont en cours. Fermer Ramier ?\n\nRien n'est perdu : "
+    "quitter.en_cours": {"fr": "Des transferts sont en cours. Fermer Ramier ?\n\nRien n'est perdu : "
                                "ils reprendront là où ils en sont au prochain lancement.",
                          "en": "Transfers are in progress. Close Ramier?\n\nNothing is lost: "
                                "they will resume where they left off next time."},
@@ -259,6 +288,6 @@ TEXTES: dict[str, dict[str, str]] = {
                      "en": "No network: the report was saved here:\n{chemin}"},
     "demarrage.echec": {"fr": "Le programme n'a pas pu démarrer.\n\n{erreur}\n\nDétails enregistrés dans :\n{chemin}",
                         "en": "The program could not start.\n\n{erreur}\n\nDetails saved in:\n{chemin}"},
-    "cli.description": {"fr": "Ramier — envoyer des fichiers vers le serveur de dépôt",
-                        "en": "Ramier — send files to the drop server"},
+    "cli.description": {"fr": "Ramier — envoyer et recevoir des fichiers par le serveur de dépôt",
+                        "en": "Ramier — send and receive files through the drop server"},
 }

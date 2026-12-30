@@ -20,6 +20,8 @@ without losing or corrupting anything. *(English below.)*
 - **Sûr** : chaque PC a sa propre clé Ed25519, créée sur place (chiffrée par Windows sous
   Windows), jamais transmise. Chaque requête est signée, horodatée et à usage unique (pas de
   rejeu). L'accès se donne par une **invitation à usage unique** et se retire à tout moment.
+- **Réception** (si le serveur l'autorise pour ce PC) : Ramier va chercher les fichiers déposés dans
+  la boîte d'envoi du serveur, avec les mêmes garanties. Rien n'est ouvert côté PC.
 - Empêche la mise en veille du PC pendant un envoi.
 - Interface en français et en anglais, mises à jour automatiques signées, rapports d'incident
   (avec accord), manuel PDF (menu Aide).
@@ -28,7 +30,7 @@ without losing or corrupting anything. *(English below.)*
 
 Windows : télécharger `Ramier-Setup.exe` dans la page
 [Releases](https://github.com/ARP273-ROSE/Ramier/releases/latest) et l'exécuter (aucun droit
-d'administrateur demandé). macOS (`.dmg`) et Linux (`.tar.gz`) sont aussi publiés.
+d'administrateur demandé). Une archive Linux (`.tar.gz`) est aussi publiée.
 
 Au premier lancement, coller le **lien d'invitation** reçu (`https://…/#XXXXX-XXXXX-…`).
 
@@ -44,7 +46,12 @@ ramier inviter "PC salon" 72h      # crée une invitation à usage unique
 ramier appareils                   # liste les PC autorisés
 ramier revoquer <id>               # retire l'accès d'un PC
 ramier envois                      # envois en cours
+ramier reception <id> oui|non      # ce PC peut-il recevoir la boîte d'envoi (RAMIER_BOITE) ?
+ramier boite                       # fichiers en attente ou récupérés
 ```
+
+La boîte d'envoi se monte en lecture seule : le service ne peut rien y modifier. Elle n'est relue que
+lorsque son contenu change (un disque en veille y reste).
 
 Les fichiers partiels sont écrits directement sur le disque de destination (`.ramier-en-cours/`),
 puis renommés une fois vérifiés : aucune recopie, aucun espace temporaire ailleurs.
@@ -63,6 +70,8 @@ puis renommés une fois vérifiés : aucune recopie, aucun espace temporaire ail
 - **Secure**: each PC has its own Ed25519 key, created locally (encrypted by Windows on Windows),
   never sent. Every request is signed, timestamped and single-use (no replay). Access is granted
   by a **single-use invitation** and can be revoked at any time.
+- **Receiving** (if the server allows it for this PC): Ramier fetches the files placed in the
+  server's outbox, with the same guarantees. Nothing is opened on the PC side.
 - Keeps the PC awake while sending. French and English interface, signed automatic updates,
   crash reports (with consent), PDF user guide (Help menu).
 

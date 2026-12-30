@@ -32,7 +32,7 @@ Once and for all: \textbf{paste the invitation}.\\[1mm]
 Then, every time: \textbf{drop the files into the window} \quad → \quad that's all.
 \end{tcolorbox}
 \vfill
-{\footnotesize\color{summit}\sffamily Windows \textbullet{} macOS \textbullet{} Linux\par}
+{\footnotesize\color{summit}\sffamily Windows \textbullet{} Linux\par}
 \end{titlepage}
 
 \tableofcontents
@@ -40,8 +40,8 @@ Then, every time: \textbf{drop the files into the window} \quad → \quad that's
 
 \section{What Ramier is for}
 
-Ramier sends files and folders from your computer to a drop server over the Internet. Size does not
-matter: a photo, an 80~GB film or a folder of ten thousand files all go the same way.
+Ramier sends files and folders from your computer to a drop server over the Internet, and can
+receive those the server offers to this PC. Size does not matter: a photo, an 80~GB film or a folder of ten thousand files all go the same way.
 
 \begin{securitebox}
 \begin{itemize}
@@ -106,6 +106,27 @@ Error & Right-click → \menu{Retry} (see section~\ref{sec:problemes}). \\
 
 Right-clicking a line also lets you \menu{Cancel sending} that file or show it in its folder.
 
+\section{Receiving files}
+
+If the server's owner allowed it for your PC, a \menu{Received} tab appears. There is nothing to do:
+every minute Ramier checks whether files are waiting for you and downloads them.
+
+\capture{../capture_reception-en.png}
+
+\begin{itemize}
+\item They are saved in \fichier{Downloads\textbackslash Received by Ramier} (to change it:
+      \menu{Settings → Folder for received files…}). Nothing is ever overwritten.
+\item Your PC may be off when the files are sent: they wait on the server. A cut or closing Ramier
+      loses nothing, receiving resumes where it stopped.
+\item \textbf{Double-click} a line to open the file's folder.
+\item \menu{Settings → Start with Windows and stay near the clock}: receive without opening Ramier.
+      Closing the window then keeps it running; to stop it, right-click its icon → \menu{Quit}.
+\item To stop receiving, untick \menu{Settings → Receive automatically}.
+\end{itemize}
+
+\astuce{Your PC always fetches the files itself: nothing is opened on your side. Ramier never opens
+or runs a received file; only open those you were expecting.}
+
 \section{Cuts, pause and resume}
 
 \begin{itemize}
@@ -132,7 +153,7 @@ detected and sent again in full; a deleted file goes into error.}
 \item \menu{Connect with an invitation…}: replace this PC's access (new server, access removed and
       given back).
 \end{itemize}
-These settings apply the next time Ramier starts. The language is chosen in the \menu{Language}
+The first two settings apply the next time Ramier starts. The language is chosen in the \menu{Language}
 menu.
 
 \section{If something goes wrong}\label{sec:problemes}
@@ -149,6 +170,8 @@ The server no longer recognises this PC & Access was removed. Ask for a new invi
 Server full & Tell the server's owner; once space is freed, click \menu{Resume}. \\
 File unreadable & The file was moved, deleted, or another program is locking it. Close that program,
 then right-click → \menu{Retry}. \\
+Not enough space on this PC & Free some space (or change the folder for received files), then
+\menu{Received} tab → \menu{Check now}. \\
 File name refused & The name contains a forbidden character; rename the file and add it again. \\
 \bottomrule
 \end{tabularx}
