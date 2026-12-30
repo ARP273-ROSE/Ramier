@@ -1,0 +1,83 @@
+{
+  "nom_technique": "ramier",
+  "nom_fichier": "Ramier",
+  "nom_affiche": "Ramier",
+  "depot_distribution": "ARP273-ROSE/Ramier",
+  "point_entree": "run.py",
+  "fichier_version": "VERSION",
+  "icone": "logo.ico",
+  "appid": "{{56338958-CAA2-4CCF-869D-9D599E50EE71}",
+  "modules": [
+    "run.py",
+    "reporting.py",
+    "updater.py",
+    "signature_maj.py",
+    "interface_kit.py"
+  ],
+  "paquets": [
+    "ramier"
+  ],
+  "assets": [
+    "VERSION",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "logo.svg",
+    "logo.ico",
+    "logo.png",
+    "logo_16.png",
+    "logo_32.png",
+    "logo_64.png",
+    "logo_128.png",
+    "logo_256.png",
+    "logo_512.png",
+    "logo_1024.png",
+    "docs",
+    "racines_tls.crt"
+  ],
+  "requirements": "requirements.txt",
+  "pip": [],
+  "binaires": [],
+  "fichiers_proteges": [
+    "_rapports",
+    "reglages_rapports.json",
+    "_crash_natif.log",
+    "ramier-erreur.log",
+    "identite.json",
+    "journal.json",
+    "historique.log"
+  ],
+  "icone_png": "logo_256.png",
+  "icone_grande": "logo_512.png",
+  "nom_affiche_fr": "Ramier",
+  "nom_affiche_en": "Ramier",
+  "description_fr": "Envoyer des fichiers de toute taille vers un serveur de dépôt",
+  "description_en": "Send files of any size to a drop server",
+  "categories_linux": "Network;FileTransfer;",
+  "icone_icns": "logo.icns",
+  "cle_publique_maj": "kHjUuLfq9BPw5+cmaBXwqFGMR4J9Jq5r0wBQLybZN0s=",
+  "racines_tls": "racines_tls.crt",
+  "verification_import": [
+    "ramier",
+    "ramier.i18n",
+    "ramier.identite",
+    "ramier.protocole",
+    "ramier.moteur",
+    "ramier.style",
+    "ramier.fenetre",
+    "interface_kit"
+  ],
+  "tests_ci": [
+    "tests/test_confidentialite.py",
+    "tests/test_i18n.py",
+    "tests/test_textes_en_dur.py",
+    "tests/test_kit.py",
+    "tests/test_identite.py",
+    "tests/test_moteur.py",
+    "tests/test_fenetre.py",
+    "tests/test_signature_maj.py",
+    "tests/test_certificats.py",
+    "tests/test_maj_non_verifiee.py"
+  ],
+  "release_unique": true
+}

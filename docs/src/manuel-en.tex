@@ -1,0 +1,176 @@
+\input{preambule}
+\usepackage[english]{babel}
+\usepackage[colorlinks=true,linkcolor=bordeaux,urlcolor=bordeaux]{hyperref}
+\hypersetup{pdftitle={Ramier — user guide},pdfauthor={},pdfcreator={Ramier}}
+\boite{astucebox}{orl}{or!85!black}{\faLightbulb}{Good to know}
+\boite{securitebox}{bordeauxl}{bordeaux}{\faShield*}{Your files are protected}
+\boite{attentionbox}{rougel}{rouge}{\faExclamationTriangle}{Caution}
+\newcommand{\astuce}[1]{\par\needspace{5\baselineskip}\begin{astucebox}#1\end{astucebox}}
+\newcommand{\attention}[1]{\par\needspace{5\baselineskip}\begin{attentionbox}#1\end{attentionbox}}
+\fancyhead[L]{\sffamily\small\color{bordeaux}\textbf{RAMIER — USER GUIDE}}
+\fancyhead[R]{\sffamily\small\color{summit}\leftmark}
+\input{version}
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+\vspace*{2.2cm}
+\includegraphics[width=3.6cm]{../../logo_1024.png}\par
+\vspace{8mm}
+{\sffamily\Huge\bfseries\color{bordeaux} RAMIER\par}
+\vspace{3mm}
+{\sffamily\LARGE\color{ink} Send files of any size\\ to the server, losing nothing\par}
+\vspace{2mm}
+{\sffamily\large\color{summit} User guide \textbullet{} version \versionramier\par}
+\vspace{12mm}
+\begin{tcolorbox}[enhanced,width=0.82\linewidth,colback=orl,colframe=or,arc=4pt,boxrule=1.2pt,left=5mm,right=5mm,top=3mm,bottom=3mm]
+\sffamily\centering
+\textit{Ramier}: the French name of the wood pigeon — it carries the message and always comes back.\\[2mm]
+\raggedright
+Once and for all: \textbf{paste the invitation}.\\[1mm]
+Then, every time: \textbf{drop the files into the window} \quad → \quad that's all.
+\end{tcolorbox}
+\vfill
+{\footnotesize\color{summit}\sffamily Windows \textbullet{} macOS \textbullet{} Linux\par}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{What Ramier is for}
+
+Ramier sends files and folders from your computer to a drop server over the Internet. Size does not
+matter: a photo, an 80~GB film or a folder of ten thousand files all go the same way.
+
+\begin{securitebox}
+\begin{itemize}
+\item \textbf{Nothing is lost}: an Internet cut, a PC switched off or Ramier closed in the middle of a
+      transfer lose nothing. Next time, the transfer resumes where it stopped.
+\item \textbf{Nothing is damaged}: every chunk carries a fingerprint (SHA-256) checked by the server
+      on arrival; the whole file is checked in turn before it is stored.
+\item \textbf{Nobody else} can send in your place: your PC has its own secret key, created locally
+      and never sent.
+\item Your files are \textbf{never modified}: Ramier only reads them.
+\end{itemize}
+\end{securitebox}
+
+\section{First launch: the invitation}
+
+You were given an \textbf{invitation link}, which looks like:
+
+\centerline{\fichier{https://depot.exemple.org/\#K7Q2M-ZP4XA-9WD3T-HR6NB-E5YLC}}
+
+\begin{enumerate}
+\item Install Ramier (\fichier{Ramier-Setup.exe} on Windows, no administrator rights needed).
+\item Start it. A window asks for the invitation: paste the link (\touche{Ctrl}+\touche{V}) — if
+      it is already copied, it is pasted for you.
+\item Click \menu{Connect}. Done, once and for all.
+\end{enumerate}
+
+\capture[0.8]{../capture_invitation-en.png}
+
+\astuce{The invitation can be used \textbf{only once} and expires after a few days. If Ramier says
+``invitation refused'', ask for a new one. Connecting a second PC needs a second invitation.}
+
+\section{Sending files}
+
+\begin{enumerate}
+\item \textbf{Drop} files or folders into the window — anywhere. You can also use the
+      \menu{Add files…} and \menu{Add a folder…} buttons.
+\item Sending starts at once. You can add more while it runs.
+\end{enumerate}
+
+\capture{../capture_envoi-en.png}
+
+A \textbf{folder} arrives on the server with its name and its whole tree. A file dropped on its own
+arrives at the root of the drop. If a file with the same name already exists on the server, nothing
+is overwritten: the new one is called ``name (2)''.
+
+The bottom line shows what has been sent, the speed and the time left. Each file keeps its
+modification date.
+
+\capture{../capture_fini-en.png}
+
+\subsection{The states of a file}
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}l X@{}}
+\toprule
+Waiting & It will go as soon as a slot is free. \\
+Preparing & Ramier announces the file to the server (or asks what it already has). \\
+Sending & The chunks are going, several at a time. \\
+Checking & The server checks the whole file before storing it. \\
+Sent ✓ & The file is on the server, checked. \\
+Error & Right-click → \menu{Retry} (see section~\ref{sec:problemes}). \\
+\bottomrule
+\end{tabularx}
+
+Right-clicking a line also lets you \menu{Cancel sending} that file or show it in its folder.
+
+\section{Cuts, pause and resume}
+
+\begin{itemize}
+\item \textbf{Internet down}: the status bar shows ``Connection lost — retrying in…''. Do nothing:
+      Ramier retries on its own (every few seconds, then every minute) and resumes as soon as the
+      line is back.
+\item \textbf{Ramier closed or PC switched off}: start Ramier again, the list comes back and sending
+      resumes. Only the chunks the server was missing are sent again.
+\item \menu{Pause} suspends everything; \menu{Resume} restarts.
+\item While sending, Ramier keeps Windows from \textbf{going to sleep} (the screen may switch off).
+      Do not close a laptop's lid: that puts it to sleep anyway.
+\end{itemize}
+
+\attention{Do not move, rename or modify a file \textbf{while} it is being sent. A modified file is
+detected and sent again in full; a deleted file goes into error.}
+
+\section{Settings}
+
+\menu{Settings} menu:
+\begin{itemize}
+\item \menu{Simultaneous transfers} (6 by default): how many chunks go at the same time. On a fast
+      fibre line, 8 to 12 may be faster; on a slow line, 2 to 4 are enough.
+\item \menu{Chunk size} (16~MB by default): on a very slow line, 8~MB; do not go beyond 64~MB.
+\item \menu{Connect with an invitation…}: replace this PC's access (new server, access removed and
+      given back).
+\end{itemize}
+These settings apply the next time Ramier starts. The language is chosen in the \menu{Language}
+menu.
+
+\section{If something goes wrong}\label{sec:problemes}
+
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{5.2cm} X@{}}
+\toprule
+\textbf{Message} & \textbf{What to do} \\
+\midrule
+Connection lost — retrying… & Nothing: Ramier resumes on its own when the Internet is back. \\
+Server unreachable & Check the Internet; otherwise the server may be down: the files wait, try
+again later. \\
+The server no longer recognises this PC & Access was removed. Ask for a new invitation, then
+\menu{Settings → Connect with an invitation…}; transfers resume. \\
+Server full & Tell the server's owner; once space is freed, click \menu{Resume}. \\
+File unreadable & The file was moved, deleted, or another program is locking it. Close that program,
+then right-click → \menu{Retry}. \\
+File name refused & The name contains a forbidden character; rename the file and add it again. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Reporting a problem, updates}
+\menu{Help → Report a problem…} sends your description with the Ramier version and the state of the
+transfers (sizes and states, \textbf{never the names or content} of your files). Ramier checks for
+updates on its own at start-up; they are signed and verified before being installed, and wait until
+transfers are finished.
+
+\section{What protects your transfers}
+
+\begin{itemize}
+\item \textbf{Encryption}: everything goes over HTTPS.
+\item \textbf{One key per PC}: when connecting, Ramier creates a secret key (Ed25519). On Windows it
+      is encrypted by Windows and tied to your account: copied elsewhere, it is useless. Only the
+      public part is given to the server.
+\item \textbf{Every request is signed}, dated and single-use: someone intercepting it could neither
+      change it nor replay it.
+\item \textbf{Revocable access}: the server's owner can remove a PC's access at any time (lost or
+      stolen PC…).
+\item The server stores a file only once \textbf{all} its fingerprints have been checked.
+\end{itemize}
+
+\end{document}

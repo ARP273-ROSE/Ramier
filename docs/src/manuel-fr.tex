@@ -1,0 +1,182 @@
+\input{preambule}
+\usepackage[french]{babel}
+\usepackage[colorlinks=true,linkcolor=bordeaux,urlcolor=bordeaux]{hyperref}
+\hypersetup{pdftitle={Ramier — manuel d'utilisation},pdfauthor={},pdfcreator={Ramier}}
+\boite{astucebox}{orl}{or!85!black}{\faLightbulb}{Bon à savoir}
+\boite{securitebox}{bordeauxl}{bordeaux}{\faShield*}{Vos fichiers sont protégés}
+\boite{attentionbox}{rougel}{rouge}{\faExclamationTriangle}{Attention}
+\newcommand{\astuce}[1]{\par\needspace{5\baselineskip}\begin{astucebox}#1\end{astucebox}}
+\newcommand{\attention}[1]{\par\needspace{5\baselineskip}\begin{attentionbox}#1\end{attentionbox}}
+\fancyhead[L]{\sffamily\small\color{bordeaux}\textbf{RAMIER — MANUEL}}
+\fancyhead[R]{\sffamily\small\color{summit}\leftmark}
+\input{version}
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+\vspace*{2.2cm}
+\includegraphics[width=3.6cm]{../../logo_1024.png}\par
+\vspace{8mm}
+{\sffamily\Huge\bfseries\color{bordeaux} RAMIER\par}
+\vspace{3mm}
+{\sffamily\LARGE\color{ink} Envoyer des fichiers de toute taille\\ vers le serveur, sans rien perdre\par}
+\vspace{2mm}
+{\sffamily\large\color{summit} Manuel d'utilisation \textbullet{} version \versionramier\par}
+\vspace{12mm}
+\begin{tcolorbox}[enhanced,width=0.82\linewidth,colback=orl,colframe=or,arc=4pt,boxrule=1.2pt,left=5mm,right=5mm,top=3mm,bottom=3mm]
+\sffamily\centering
+\textit{Ramier} : le pigeon voyageur des bois — il porte le pli et revient toujours.\\[2mm]
+\raggedright
+Une fois pour toutes : \textbf{coller l'invitation}.\\[1mm]
+Ensuite, à chaque fois : \textbf{glisser les fichiers dans la fenêtre} \quad → \quad c'est tout.
+\end{tcolorbox}
+\vfill
+{\footnotesize\color{summit}\sffamily Windows \textbullet{} macOS \textbullet{} Linux\par}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{À quoi sert Ramier}
+
+Ramier envoie des fichiers et des dossiers depuis votre ordinateur vers un serveur de dépôt, par
+Internet. La taille ne compte pas : une photo, un film de 80~Go ou un dossier de dix mille
+fichiers partent de la même façon.
+
+\begin{securitebox}
+\begin{itemize}
+\item \textbf{Rien ne se perd} : une coupure d'Internet, un PC éteint ou Ramier fermé en plein
+      envoi ne font rien perdre. Au lancement suivant, l'envoi reprend là où il s'était arrêté.
+\item \textbf{Rien ne s'abîme} : chaque morceau envoyé porte une empreinte (SHA-256) vérifiée par le
+      serveur à l'arrivée ; le fichier entier est vérifié à son tour avant d'être rangé.
+\item \textbf{Personne d'autre} ne peut envoyer à votre place : votre PC a sa propre clé secrète,
+      créée sur place et jamais transmise.
+\item Vos fichiers ne sont \textbf{jamais modifiés} : Ramier ne fait que les lire.
+\end{itemize}
+\end{securitebox}
+
+\section{Premier lancement : l'invitation}
+
+On vous a donné un \textbf{lien d'invitation}, qui ressemble à :
+
+\centerline{\fichier{https://depot.exemple.org/\#K7Q2M-ZP4XA-9WD3T-HR6NB-E5YLC}}
+
+\begin{enumerate}
+\item Installez Ramier (\fichier{Ramier-Setup.exe} sous Windows, sans droits d'administrateur).
+\item Lancez-le. Une fenêtre demande l'invitation : collez le lien (\touche{Ctrl}+\touche{V}) —
+      s'il est déjà copié, il est collé tout seul.
+\item Cliquez sur \menu{Se connecter}. C'est fait, une fois pour toutes.
+\end{enumerate}
+
+\capture[0.8]{../capture_invitation-fr.png}
+
+\astuce{L'invitation ne sert \textbf{qu'une seule fois} et expire au bout de quelques jours. Si
+Ramier répond « invitation refusée », demandez-en une nouvelle. Pour connecter un deuxième PC, il
+faut une deuxième invitation.}
+
+\section{Envoyer des fichiers}
+
+\begin{enumerate}
+\item \textbf{Glissez} des fichiers ou des dossiers dans la fenêtre — n'importe où. Vous pouvez
+      aussi utiliser les boutons \menu{Ajouter des fichiers…} et \menu{Ajouter un dossier…}.
+\item L'envoi commence aussitôt. Vous pouvez en rajouter pendant qu'il tourne.
+\end{enumerate}
+
+\capture{../capture_envoi-fr.png}
+
+Un \textbf{dossier} arrive sur le serveur avec son nom et toute son arborescence. Un fichier déposé
+seul arrive à la racine du dépôt. Si un fichier du même nom existe déjà sur le serveur, rien n'est
+écrasé : le nouveau s'appelle « nom (2) ».
+
+La ligne du bas indique ce qui est parti, la vitesse et le temps restant. La date de modification
+de chaque fichier est conservée.
+
+\capture{../capture_fini-fr.png}
+
+\subsection{Les états d'un fichier}
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}l X@{}}
+\toprule
+En attente & Il partira dès qu'une place se libère. \\
+Préparation & Ramier annonce le fichier au serveur (ou lui demande ce qu'il a déjà reçu). \\
+Envoi & Les morceaux partent, plusieurs à la fois. \\
+Vérification & Le serveur contrôle le fichier entier avant de le ranger. \\
+Envoyé ✓ & Le fichier est sur le serveur, vérifié. \\
+Erreur & Clic droit → \menu{Réessayer} (voir section~\ref{sec:problemes}). \\
+\bottomrule
+\end{tabularx}
+
+Un clic droit sur une ligne permet aussi d'\menu{Annuler l'envoi} de ce fichier ou de l'afficher
+dans son dossier.
+
+\section{Coupures, pause et reprise}
+
+\begin{itemize}
+\item \textbf{Internet coupé} : la barre d'état affiche « Connexion perdue — nouvel essai dans… ».
+      Ne touchez à rien : Ramier réessaie seul (toutes les quelques secondes, puis chaque minute)
+      et reprend dès que la ligne revient.
+\item \textbf{Ramier fermé ou PC éteint} : relancez Ramier, la liste revient et l'envoi repart.
+      Seuls les morceaux qui manquaient au serveur sont renvoyés.
+\item \menu{Mettre en pause} suspend tout ; \menu{Reprendre} relance.
+\item Pendant un envoi, Ramier empêche Windows de \textbf{se mettre en veille} (l'écran peut
+      s'éteindre). Ne fermez pas le capot d'un portable : cela le met en veille quand même.
+\end{itemize}
+
+\attention{Ne déplacez pas, ne renommez pas et ne modifiez pas un fichier \textbf{pendant} qu'il
+part. Un fichier modifié est détecté et renvoyé en entier ; un fichier supprimé passe en erreur.}
+
+\section{Réglages}
+
+Menu \menu{Réglages} :
+\begin{itemize}
+\item \menu{Envois simultanés} (6 par défaut) : nombre de morceaux qui partent en même temps. Sur
+      une fibre rapide, 8 à 12 peuvent aller plus vite ; sur une ligne lente, 2 à 4 suffisent.
+\item \menu{Taille des morceaux} (16~Mo par défaut) : sur une ligne très lente, 8~Mo ; ne dépassez
+      pas 64~Mo.
+\item \menu{Se connecter avec une invitation…} : remplacer l'accès de ce PC (nouveau serveur, accès
+      retiré puis rendu).
+\end{itemize}
+Ces réglages s'appliquent au lancement suivant de Ramier. La langue se choisit dans le menu
+\menu{Langue}.
+
+\section{Si quelque chose ne va pas}\label{sec:problemes}
+
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{5.2cm} X@{}}
+\toprule
+\textbf{Message} & \textbf{Que faire} \\
+\midrule
+Connexion perdue — nouvel essai… & Rien : Ramier reprend seul quand Internet revient. \\
+Serveur injoignable & Vérifiez Internet ; sinon le serveur est peut-être arrêté : les fichiers
+attendent, réessayez plus tard. \\
+Le serveur ne reconnaît plus ce PC & L'accès a été retiré. Demandez une nouvelle invitation, puis
+\menu{Réglages → Se connecter avec une invitation…} ; les envois reprennent. \\
+Serveur plein & Prévenez le propriétaire du serveur ; une fois de la place libérée, cliquez sur
+\menu{Reprendre}. \\
+Fichier illisible & Le fichier a été déplacé, supprimé, ou un autre programme le bloque. Fermez ce
+programme, puis clic droit → \menu{Réessayer}. \\
+Nom de fichier refusé & Le nom contient un caractère interdit ; renommez le fichier et ajoutez-le
+de nouveau. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Signaler un problème, mises à jour}
+\menu{Aide → Signaler un problème…} envoie votre description avec la version de Ramier et l'état
+des envois (tailles et états, \textbf{jamais les noms ni le contenu} de vos fichiers). Ramier
+cherche seul ses mises à jour au démarrage ; elles sont signées et vérifiées avant d'être
+installées, et attendent la fin des envois.
+
+\section{Ce qui protège vos envois}
+
+\begin{itemize}
+\item \textbf{Chiffrement} : tout passe en HTTPS.
+\item \textbf{Une clé par PC} : à la connexion, Ramier crée une clé secrète (Ed25519). Sous
+      Windows, elle est chiffrée par Windows et liée à votre compte : copiée ailleurs, elle ne sert
+      à rien. Seule la partie publique est donnée au serveur.
+\item \textbf{Chaque demande est signée}, datée et à usage unique : quelqu'un qui l'intercepterait
+      ne pourrait ni la modifier ni la rejouer.
+\item \textbf{Accès révocable} : le propriétaire du serveur peut retirer l'accès d'un PC à tout
+      moment (PC perdu, volé…).
+\item Le serveur ne range un fichier qu'une fois \textbf{toutes} ses empreintes vérifiées.
+\end{itemize}
+
+\end{document}

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="fond" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3B4C63"/>
+      <stop offset="100%" stop-color="#26313F"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="96" fill="url(#fond)"/>
+  <!-- le pli : une feuille au coin corné, portée sous le ramier -->
+  <g transform="rotate(-8 300 372)">
+    <path d="M232 318 h108 l34 34 v92 h-142 z" fill="#F7F3EA"/>
+    <path d="M340 318 v34 h34 z" fill="#AEB9C6"/>
+    <rect x="252" y="370" width="98" height="9" rx="4" fill="#AEB9C6"/>
+    <rect x="252" y="392" width="78" height="9" rx="4" fill="#AEB9C6"/>
+    <rect x="252" y="414" width="90" height="9" rx="4" fill="#AEB9C6"/>
+  </g>
+  <!-- aile arrière -->
+  <path d="M250 220 C 300 120, 380 84, 452 92 C 420 140, 380 196, 300 244 Z" fill="#AEB9C6"/>
+  <!-- corps -->
+  <path d="M120 230 C 150 190, 230 186, 300 214 C 350 234, 392 262, 420 300
+           C 370 300, 330 296, 290 300 C 220 308, 150 290, 120 262 Z" fill="#DCE2EA"/>
+  <!-- queue -->
+  <path d="M400 282 L 470 300 L 462 318 L 392 304 Z" fill="#AEB9C6"/>
+  <!-- tête -->
+  <circle cx="140" cy="216" r="44" fill="#DCE2EA"/>
+  <path d="M98 208 L 70 220 L 100 226 Z" fill="#E8A23A"/>
+  <circle cx="134" cy="206" r="8" fill="#26313F"/>
+  <!-- collier du ramier : reflet vert et tache blanche -->
+  <path d="M150 248 C 168 236, 176 212, 172 192" fill="none" stroke="#2FB58A" stroke-width="12" stroke-linecap="round"/>
+  <path d="M172 252 C 186 240, 192 226, 190 212" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"/>
+  <!-- aile avant, levée -->
+  <path d="M206 226 C 230 128, 300 64, 380 48 C 368 110, 330 186, 262 250 Z" fill="#FFFFFF"/>
+  <path d="M232 214 C 262 150, 300 112, 344 92" fill="none" stroke="#AEB9C6" stroke-width="6" stroke-linecap="round"/>
+</svg>
